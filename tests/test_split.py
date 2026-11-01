@@ -1,0 +1,150 @@
+import numpy as np
+import pytest
+import scipy.sparse as sp
+
+from src.split import (
+    Split, assert_no_leakage, build_queries, build_train, choose_test_rows,
+    eligible_rows, hide_tracks, load_split, make_split, save_split,
+)
+
+
+def row_tracks(M, row):
+    return M.indices[M.indptr[row]:M.indptr[row + 1]]
+
+
+def test_eligible_rows_respects_min_len(X):
+    lengths = np.diff(X.indptr)
+    rows = eligible_rows(X, min_len=10)
+    assert np.all(lengths[rows] >= 10)
+    assert len(rows) == np.sum(lengths >= 10)
+
+
+def test_test_rows_are_eligible_sorted_and_unique(X):
+    split = make_split(X, n_test=50)
+    assert np.all(np.diff(X.indptr)[split.test_rows] >= 10)
+    assert np.all(np.diff(split.test_rows) > 0)
+
+
+def test_pool_and_exclude_rows(X):
+    rng = np.random.default_rng(2026)
+    pool = np.arange(100)
+    first = choose_test_rows(X, 10, rng, pool_rows=pool)
+    assert np.all(first < 100)
+    second = choose_test_rows(X, 10, rng, pool_rows=pool, exclude_rows=first)
+    assert np.intersect1d(first, second).size == 0
+
+
+def test_too_many_test_rows_raises(X):
+    with pytest.raises(ValueError):
+        make_split(X, n_test=X.shape[0] + 1)
+
+
+def test_split_is_deterministic(X):
+    a = make_split(X, n_test=50)
+    b = make_split(X, n_test=50)
+    c = make_split(X, n_test=50, seed=7)
+    assert np.array_equal(a.test_rows, b.test_rows)
+    assert all(np.array_equal(h1, h2) for h1, h2 in zip(a.hidden, b.hidden))
+    assert not np.array_equal(a.test_rows, c.test_rows)
+
+
+def test_hidden_sizes_and_contents(X):
+    split = make_split(X, n_test=50)
+    for row, hid in zip(split.test_rows, split.hidden):
+        tracks = row_tracks(X, row)
+        assert len(hid) == max(1, int(np.floor(0.2 * len(tracks))))
+        assert np.all(np.diff(hid) > 0)  # sorted and no repeats
+        assert np.all(np.isin(hid, tracks))  # hidden tracks come from the playlist
+
+
+def test_at_least_one_track_hidden():
+    # 10 tracks with frac 0.05 gives floor(0.5) = 0, which must round up to 1.
+    X = sp.csr_matrix(np.ones((1, 10), dtype=np.float32))
+    hidden = hide_tracks(X, np.array([0]), np.random.default_rng(2026), frac=0.05)
+    assert len(hidden[0]) == 1
+
+
+def test_build_train_removes_exactly_the_hidden_tracks(X):
+    split = make_split(X, n_test=50)
+    X_train = build_train(X, split)
+    assert X_train.shape == X.shape
+    assert X_train.nnz == X.nnz - sum(len(h) for h in split.hidden)
+    test_set = set(split.test_rows.tolist())
+    for row in range(X.shape[0]):
+        if row in test_set:
+            continue
+        assert np.array_equal(row_tracks(X_train, row), row_tracks(X, row))
+    for row, hid in zip(split.test_rows, split.hidden):
+        expected = np.setdiff1d(row_tracks(X, row), hid)
+        assert np.array_equal(row_tracks(X_train, row), expected)
+
+
+def test_build_train_does_not_modify_input(X):
+    before = X.copy()
+    build_train(X, make_split(X, n_test=50))
+    assert (X != before).nnz == 0
+
+
+def test_hidden_tracks_absent_from_training(X):
+    """The leakage test (plan.md section 4): no hidden track reaches training data."""
+    split = make_split(X, n_test=50)
+    X_train = build_train(X, split)
+    assert_no_leakage(X_train, split)
+    # Check it a second, independent way: look up each hidden cell directly.
+    for row, hid in zip(split.test_rows, split.hidden):
+        assert X_train[row, hid].sum() == 0
+
+
+def test_leakage_check_catches_a_leak(X):
+    split = make_split(X, n_test=50)
+    with pytest.raises(AssertionError):
+        assert_no_leakage(X, split)  # the original matrix still has hidden tracks
+    # A single leaked cell must also be caught.
+    X_train = build_train(X, split).tolil()
+    X_train[split.test_rows[0], split.hidden[0][0]] = 1
+    with pytest.raises(AssertionError):
+        assert_no_leakage(X_train.tocsr(), split)
+
+
+def test_queries_are_the_visible_part(X):
+    split = make_split(X, n_test=50)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+    assert queries.shape == (50, X.shape[1])
+    for i, (row, hid) in enumerate(zip(split.test_rows, split.hidden)):
+        q = row_tracks(queries, i)
+        assert np.array_equal(q, row_tracks(X_train, row))
+        assert np.intersect1d(q, hid).size == 0
+
+
+def test_split_from_other_matrix_is_rejected(X):
+    # Claim a track is hidden from row 0 when row 0 never contained it.
+    missing = np.setdiff1d(np.arange(X.shape[1]), row_tracks(X, 0))[:1]
+    split = Split(test_rows=np.array([0]), hidden=[missing])
+    with pytest.raises(ValueError):
+        build_train(X, split)
+
+
+def test_rejects_bad_matrices(X):
+    with pytest.raises(TypeError):
+        make_split(X.toarray(), n_test=5)
+    with pytest.raises(ValueError):
+        make_split(X * 2, n_test=5)
+
+
+def test_save_load_roundtrip(X, tmp_path):
+    split = make_split(X, n_test=50)
+    path = tmp_path / "split.npz"
+    save_split(path, split)
+    loaded = load_split(path)
+    assert np.array_equal(loaded.test_rows, split.test_rows)
+    assert len(loaded.hidden) == len(split.hidden)
+    assert all(np.array_equal(a, b) for a, b in zip(loaded.hidden, split.hidden))
+    assert loaded.seed == 2026
+
+
+def test_save_load_empty_split(tmp_path):
+    path = tmp_path / "empty.npz"
+    save_split(path, Split(test_rows=np.array([], dtype=np.int64), hidden=[]))
+    loaded = load_split(path)
+    assert len(loaded.test_rows) == 0 and loaded.hidden == []

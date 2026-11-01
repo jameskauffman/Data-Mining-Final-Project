@@ -1,0 +1,219 @@
+# Plan: Playlist Mining Comparison (CS 6/5140 / DS 4140 Final Project)
+
+Team: James Kauffman, Lochlan Rockwood, Mueez Riaz
+Data: Spotify Million Playlist Dataset (Kaggle mirror), 1,000,000 playlists, 2,262,292 unique tracks, 66,346,428 entries.
+
+## 0. How to use this file
+
+This file is the single source of truth for both AI tools.
+
+* Claude Code owns the tasks marked [CC]: design, tricky algorithms, evaluation logic, debugging, and reviewing Copilot output.
+* GitHub Copilot owns the tasks marked [GH]: routine implementation from the exact specs below.
+* Every task has an interface and an acceptance check. A task is not done until its check passes.
+* Course rule: AI use on the project must be understood by the person who submits it, and the final report must say what the AI suggested that we rejected. Keep the log in section 9 current. Each teammate must be able to explain every function they own.
+* Autocomplete is always allowed. Chat or agent mode output goes in the AI log.
+
+## 1. Research question
+
+Given a playlist with some songs hidden, which method best recovers them: MinHash/LSH neighbor voting, frequent itemset rules, or truncated SVD? How do accuracy, runtime, and memory change as the data grows from 10k to 100k to 1M playlists? Do cheap set sketches keep up with linear algebra?
+
+The project is a comparison of mining methods. A classifier is not the focus. The recovery task is only the evaluation metric.
+
+## 2. Open decisions (settle with the full team before coding)
+
+Defaults are listed so work can start. Change them only by agreement, and record any change here.
+
+| Decision | Default | Why |
+|---|---|---|
+| Track or artist level | Track level | Matches the proposal, richer signal |
+| Sets or multisets | Sets (dedupe repeated tracks) | Jaccard and itemsets assume sets |
+| Rare tracks | Drop tracks in fewer than 5 playlists for the main runs, keep full vocabulary for one ablation | Cuts noise and matrix width, but must be reported |
+| Min playlist length for testing | 10 tracks | Need something to hide and something to query with |
+| Hidden fraction | 20 percent of tracks, at least 1 | Standard recovery setup |
+| Cutoff K | 500 recommendations per playlist | Matches RecSys Challenge 2018 |
+| Random seed | 2026 | Fixed everywhere |
+
+## 3. Repo layout
+
+```
+Final Project/
+  plan.md
+  README.md
+  requirements.txt
+  src/
+    data_prep.py        # JSON -> CSR, vocab, split
+    split.py            # hold out logic
+    metrics.py          # recall, R precision, NDCG, hit rate
+    baselines.py        # popularity, random
+    minhash_lsh.py      # method A
+    itemsets.py         # method B
+    svd_rec.py          # method C
+    synthetic.py        # generators
+    bench.py            # timing and memory harness
+    run_experiment.py   # CLI driver
+  tests/
+  notebooks/            # plots only, no core logic
+  results/              # csv outputs, one row per run
+  figures/
+  docs/
+    ai_log.md
+  data/                 # gitignored
+    raw/  processed/
+```
+
+Add `data/` and `results/*.parquet` to `.gitignore`. Raw data never goes in git.
+
+## 4. Data contracts (all tasks depend on these)
+
+* `data/processed/playlists.npz`: scipy CSR, shape (n_playlists, n_tracks), dtype float32, values 0 or 1. Row i is playlist i, column j is track j. Column indices sorted within each row.
+* `data/processed/tracks.parquet`: columns `track_idx`, `track_uri`, `track_name`, `artist_name`, `playlist_count`.
+* `data/processed/split.npz`: `test_rows` (sorted int array), `hidden_indptr` and `hidden_indices` (hidden[i] = `hidden_indices[hidden_indptr[i]:hidden_indptr[i+1]]`, a sorted int array of hidden track indices for test_rows[i], stored CSR style so loading needs no pickle), `seed`. Always read and write it with `src.split.load_split` / `save_split`, which return `hidden` as a list of arrays. (Changed 2026-11-01 from an object array.)
+* Training matrix = all rows except `test_rows`, plus each test row with its hidden tracks removed. The hidden tracks must never appear in any method's training data. Add a test that asserts this.
+* Subsets for scaling: `playlists_10k.npz`, `playlists_100k.npz`, full. Test rows are drawn once from a fixed pool and reused across sizes so results are comparable.
+
+Every method exposes the same interface:
+
+```python
+class Recommender:
+    name: str
+    def fit(self, X_train: "csr_matrix") -> None: ...
+    def recommend(self, query_rows: "csr_matrix", k: int = 500) -> "np.ndarray":
+        """Return int array (n_queries, k) of track indices, best first.
+        Must exclude tracks already in the query row."""
+```
+
+If a method has fewer than k candidates for a query, it pads the rest of the row with -1. Padding never counts as a hit. No track may appear twice in a row. `src.metrics.assert_valid_recommendations` checks all of this. (Added 2026-11-01.)
+
+## 5. Metrics
+
+Per test playlist, with H the hidden set and R the ranked list of K:
+
+* Recall@K = |R and H| / |H|
+* R precision = |top |H| of R and H| / |H|
+* NDCG@K with binary gain
+* Hit rate@K = 1 if any hidden track recovered
+
+Report the mean with a bootstrap 95 percent confidence interval across test playlists. Log: fit time, mean query time, peak memory, index size in MB.
+
+## 6. Methods
+
+### A. MinHash + LSH (set sketch)
+* Implement MinHash ourselves with numpy (universal hash family, `n_hashes` default 128). Optionally cross check against `datasketch` on a small sample.
+* LSH with bands and rows chosen from the target Jaccard threshold. Sweep (b, r) pairs.
+* Recommend: find candidate neighbor playlists via LSH on the query's signature, score each candidate track by the sum of estimated Jaccard of neighbors that contain it, drop query tracks, return top K.
+* Sanity experiment: on a 10k subset, compare LSH neighbors to exact Jaccard neighbors (brute force) and report neighbor recall.
+* Knobs to sweep: n_hashes, bands, rows, max candidates.
+
+### B. Frequent itemsets (rules)
+* Do not use a generic FP growth call on 1M playlists. It will not finish. Mine singletons and pairs with sparse co occurrence counts (`X.T @ X`, thresholded by min_support), then extend to triples only on the 10k and 100k subsets.
+* Recommend: for each query track, look up rules a -> b with confidence and lift; aggregate scores per candidate track (sum or max, test both); drop query tracks; top K.
+* Knobs: min_support, min_confidence, pairs only vs triples, aggregation rule.
+* Memory is the main risk. Track the number of frequent pairs stored.
+
+### C. Truncated SVD (low rank)
+* `scipy.sparse.linalg.svds` or `sklearn.decomposition.TruncatedSVD` on the playlist by track matrix, rank k in {32, 64, 128, 256}.
+* Recommend: project query q to latent space, reconstruct scores q V_k V_k^T, drop query tracks, top K.
+* Try plain binary, and a TF-IDF style down weighting of popular tracks. Report both.
+
+### Baselines
+* Popularity: top K most frequent tracks not in the query.
+* Random: uniform tracks. Floor for sanity.
+
+## 7. Task list
+
+### Phase 1: Foundation (Nov 1 to Nov 3)
+
+| ID | Owner tool | Task | Acceptance check |
+|---|---|---|---|
+| T1 | [CC] | Confirm the open decisions in section 2 with the team and record them | Table updated and agreed by all three |
+| T2 | [GH] | Repo skeleton, `requirements.txt`, `.gitignore`, `README.md` with setup steps | `pip install -r requirements.txt` works on a clean venv |
+| T3 | [GH] | `data_prep.py`: stream the 1,000 JSON files once, map `track_uri` to int index, build CSR, write `tracks.parquet`. Stream one file at a time, do not load 5.4 GB at once | Row count 1,000,000, col count 2,262,292, nnz about 66.3M before dedupe, matches the dataset stats script |
+| T4 | [CC] | `split.py` and `metrics.py`: seeded hold out, leakage test, metrics with bootstrap CI | Unit tests: perfect recommender gives recall 1.0, empty gives 0.0, hidden tracks absent from training |
+| T5 | [GH] | `baselines.py` and `run_experiment.py` CLI that runs any Recommender and appends a row to `results/runs.csv` | `python -m src.run_experiment --method popularity --size 10k` writes one row |
+
+### Phase 2: First working versions on 100k (Nov 4 to Nov 8)
+
+| ID | Owner tool | Task | Acceptance check |
+|---|---|---|---|
+| T6 | [CC] | `minhash_lsh.py` core: signatures, banding, candidate lookup, scoring | Estimated Jaccard within 0.05 of exact on 1,000 random pairs |
+| T7 | [GH] | Vectorize MinHash signature computation and the bucket tables per the design from T6 | Same output as T6 reference on a 1k sample, at least 5x faster |
+| T8 | [CC] | `itemsets.py` pair mining via sparse co occurrence and rule scoring | Pair counts match a brute force count on a 1k sample |
+| T9 | [GH] | `svd_rec.py` wrapper with the Recommender interface, rank sweep config | Runs for k=64 on 100k and beats random |
+| T10 | [GH] | `bench.py`: wall time, peak RSS (psutil), index size, wrapped around fit and recommend | Reports plausible numbers on the popularity baseline |
+| T11 | [CC] | First full comparison on 100k, all methods plus baselines. Review for leakage and bugs | Table of Recall@500 and NDCG for 5 methods in `results/` |
+
+### Phase 3: Intermediate report (Nov 9 to Nov 11)
+
+Due Nov 11 at 10am, at most 1 page per student, so 3 pages total.
+
+| ID | Owner tool | Task |
+|---|---|---|
+| T12 | [CC] | Draft the report from `results/`: progress, what worked, what did not, ideas to improve, planned experiments |
+| T13 | [GH] | Two or three quick plots (recall vs method, time vs method) saved to `figures/` |
+| T14 | team | Each person writes their own page about their own method. Submit via Canvas before 10am |
+
+Note: project.md mentions peer review in class on Nov 3 and the report due Nov 11. Check Canvas for the real peer review date and the 7 minute instructor meeting slot.
+
+### Phase 4: Full experiments (Nov 12 to Nov 24)
+
+| ID | Owner tool | Task | Acceptance check |
+|---|---|---|---|
+| T15 | [GH] | Parameter sweeps via config files for each method | Each sweep writes rows to `results/sweeps.csv` |
+| T16 | [CC] | Tune LSH (b, r), itemset thresholds, SVD rank using a validation split, not the test set | Chosen settings justified in a short note |
+| T17 | [GH] | Scaling runs at 10k, 100k, 1M for the best config of each method | Rows for 3 sizes x 3 methods with time and memory |
+| T18 | [CC] | `synthetic.py`: four generators from our data collection notes (independent popularity, degree preserving shuffle, LDA style topics, cluster plus noise, plus preferential attachment) | Independent popularity data gives near random recall for all methods; cluster plus noise data favors itemsets and MinHash |
+| T19 | [GH] | Run all methods on synthetic data, including sizes above 1M if memory allows | Results saved with generator name and parameters |
+| T20 | [CC] | Failure analysis: why did the winner win, where does each method break (short playlists, rare tracks, niche genres) | 1 page of findings backed by figures |
+
+### Phase 5: Writing and poster (Nov 25 to Dec 18)
+
+| ID | Owner tool | Task | Due |
+|---|---|---|---|
+| T21 | [GH] | Final figures, clean notebooks, reproducible `make all` or `run_all.sh` | Nov 30 |
+| T22 | [CC] | Ethics section draft (0.5 to 2 pages): privacy of user created playlists, popularity bias and fairness to small artists, filter bubbles, de anonymization risk | Dec 1 |
+| T23 | team | Final report, at most 4 pages per student, with a clear role table in the appendix, ethics section clearly labeled, AI use and rejected suggestions included | Dec 8, 11:59pm |
+| T24 | team | Poster outline, 3x2 feet PDF, same title as report. Built around figures, not text | Dec 10, 11:59pm |
+| T25 | team | Poster final version, approved by instructor or TA, then marked FINAL in Canvas | about noon Dec 9 (confirm) |
+| T26 | team | Poster session, practice the 3 to 5 minute pitch | Dec 18, 10:30am to 12:30pm |
+
+## 8. Proposed roles (confirm in T1)
+
+* Person 1: MinHash/LSH (T6, T7), plus data prep
+* Person 2: Frequent itemsets (T8), plus metrics and benchmarking
+* Person 3: Truncated SVD (T9), plus synthetic data and scaling
+
+Each person is the author of record for their method and must be able to explain it at the poster, since the instructor can question any partner on the whole project.
+
+## 9. AI log (keep in `docs/ai_log.md`)
+
+One row per meaningful AI interaction:
+
+| Date | Person | Tool (Claude Code or Copilot) | What I asked | What it suggested | Kept, changed, or rejected, and why |
+|---|---|---|---|---|---|
+
+The final report needs a short paragraph on what the AI suggested that we rejected, so write rejections down when they happen.
+
+## 10. Copilot context file
+
+Create `.github/copilot-instructions.md` with this content:
+
+```
+This repo is a data mining course project comparing MinHash/LSH, frequent itemsets,
+and truncated SVD on the Spotify Million Playlist Dataset. Read plan.md first.
+Rules: follow the Recommender interface in plan.md section 4. Use scipy CSR matrices,
+never dense arrays of playlists by tracks. Fixed seed 2026. Hidden tracks must never
+reach training data. Write a unit test for every new function. Do not add dependencies
+without asking. Keep functions small and documented. When a task in plan.md says
+[CC], do not implement it; ask the user to run it in Claude Code.
+```
+
+Add a matching `CLAUDE.md` for Claude Code that says: read plan.md, own [CC] tasks, review [GH] output for leakage and correctness before accepting.
+
+## 11. Risks and mitigations
+
+* Memory at 1M playlists: always use sparse CSR, int32 indices, process in batches of queries, report peak memory.
+* Frequent pairs explode: raise min_support, cap stored pairs, report how many were kept.
+* Evaluation leakage: the leakage test in T4 must run in CI before any result is trusted.
+* Mirror goes down: fallback is the Playlist2vec dataset on Zenodo. Verify md5sums once the download completes.
+* Compute limits on laptops: develop on 10k and 100k, run 1M only after code is stable. Ask about CHPC or other shared compute early.
+* Scope creep: three methods, one task, one scaling study. Extras only after T17 is finished.
