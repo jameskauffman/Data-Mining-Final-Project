@@ -10,9 +10,15 @@ Typical use:
     X_train = build_train(X, split)
     assert_no_leakage(X_train, split)
     queries = build_queries(X_train, split)
+
+Build the saved test and validation splits from the full matrix (plan.md T4b):
+
+    python -m src.split
 """
 
+import argparse
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import scipy.sparse as sp
@@ -20,6 +26,9 @@ import scipy.sparse as sp
 SEED = 2026
 MIN_LEN = 10
 HIDDEN_FRAC = 0.2
+N_TEST = 1000
+N_VAL = 1000
+POOL_SIZE = 10_000
 
 
 @dataclass
@@ -188,3 +197,46 @@ def load_split(path):
         indices = f["hidden_indices"]
         hidden = [indices[indptr[i]:indptr[i + 1]] for i in range(len(indptr) - 1)]
         return Split(test_rows=f["test_rows"], hidden=hidden, seed=int(f["seed"]))
+
+
+def make_test_and_val_splits(X, n_test=N_TEST, n_val=N_VAL, pool_size=POOL_SIZE, seed=SEED):
+    """Build the test split and a disjoint validation split (plan.md section 2).
+
+    Both are drawn from the first pool_size rows, so they exist in every subset
+    (10k, 100k, full). The test split is drawn first with seed, and does not depend
+    on n_val. The validation split skips the test rows and uses seed + 1, so it is
+    an independent draw. Use the validation split for tuning and the test split
+    only for final results.
+    """
+    if pool_size > X.shape[0]:
+        raise ValueError(f"pool_size {pool_size} is larger than the matrix ({X.shape[0]} rows)")
+    pool = np.arange(pool_size)
+    test = make_split(X, n_test, pool_rows=pool, seed=seed)
+    val = make_split(X, n_val, pool_rows=pool, exclude_rows=test.test_rows, seed=seed + 1)
+    return test, val
+
+
+def main(argv=None):
+    """Command line entry point: write split.npz and split_val.npz."""
+    parser = argparse.ArgumentParser(description="Build the test and validation splits.")
+    parser.add_argument("--matrix", default="data/processed/playlists.npz")
+    parser.add_argument("--out-dir", default="data/processed")
+    parser.add_argument("--n-test", type=int, default=N_TEST)
+    parser.add_argument("--n-val", type=int, default=N_VAL)
+    parser.add_argument("--pool-size", type=int, default=POOL_SIZE)
+    parser.add_argument("--seed", type=int, default=SEED)
+    args = parser.parse_args(argv)
+
+    X = sp.load_npz(args.matrix).tocsr()
+    test, val = make_test_and_val_splits(X, args.n_test, args.n_val, args.pool_size, args.seed)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_split(out_dir / "split.npz", test)
+    save_split(out_dir / "split_val.npz", val)
+    n_hidden = sum(len(h) for h in test.hidden)
+    print(f"wrote {len(test.test_rows)} test rows ({n_hidden} hidden tracks) and "
+          f"{len(val.test_rows)} validation rows to {out_dir}")
+
+
+if __name__ == "__main__":
+    main()

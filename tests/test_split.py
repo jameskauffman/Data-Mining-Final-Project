@@ -4,7 +4,8 @@ import scipy.sparse as sp
 
 from src.split import (
     Split, assert_no_leakage, build_queries, build_train, choose_test_rows,
-    eligible_rows, hide_tracks, load_split, make_split, save_split,
+    eligible_rows, hide_tracks, load_split, main, make_split,
+    make_test_and_val_splits, save_split,
 )
 
 
@@ -148,3 +149,42 @@ def test_save_load_empty_split(tmp_path):
     save_split(path, Split(test_rows=np.array([], dtype=np.int64), hidden=[]))
     loaded = load_split(path)
     assert len(loaded.test_rows) == 0 and loaded.hidden == []
+
+
+def test_test_and_val_splits_are_disjoint_and_in_pool(X):
+    test, val = make_test_and_val_splits(X, n_test=20, n_val=20, pool_size=100)
+    assert np.intersect1d(test.test_rows, val.test_rows).size == 0
+    assert np.all(test.test_rows < 100) and np.all(val.test_rows < 100)
+    assert test.seed == 2026 and val.seed == 2027
+
+
+def test_test_split_does_not_depend_on_n_val(X):
+    a, _ = make_test_and_val_splits(X, n_test=20, n_val=10, pool_size=100)
+    b, _ = make_test_and_val_splits(X, n_test=20, n_val=30, pool_size=100)
+    assert np.array_equal(a.test_rows, b.test_rows)
+    assert all(np.array_equal(h1, h2) for h1, h2 in zip(a.hidden, b.hidden))
+
+
+def test_split_works_on_prefix_subset(X):
+    # Splits drawn from the full matrix must also fit the smaller prefix subsets.
+    test, _ = make_test_and_val_splits(X, n_test=20, n_val=20, pool_size=100)
+    X_small = X[:150]
+    assert_no_leakage(build_train(X_small, test), test)
+
+
+def test_pool_size_too_large_raises(X):
+    with pytest.raises(ValueError):
+        make_test_and_val_splits(X, pool_size=X.shape[0] + 1)
+
+
+def test_cli_rerun_gives_identical_splits(X, tmp_path):
+    matrix = tmp_path / "playlists.npz"
+    sp.save_npz(matrix, X)
+    args = ["--matrix", str(matrix), "--n-test", "20", "--n-val", "20", "--pool-size", "100"]
+    main(args + ["--out-dir", str(tmp_path / "run1")])
+    main(args + ["--out-dir", str(tmp_path / "run2")])
+    for name in ["split.npz", "split_val.npz"]:
+        a = load_split(tmp_path / "run1" / name)
+        b = load_split(tmp_path / "run2" / name)
+        assert np.array_equal(a.test_rows, b.test_rows)
+        assert all(np.array_equal(h1, h2) for h1, h2 in zip(a.hidden, b.hidden))
