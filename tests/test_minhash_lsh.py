@@ -1,0 +1,166 @@
+import numpy as np
+import pytest
+import scipy.sparse as sp
+
+from src.metrics import PAD, assert_valid_recommendations, per_playlist_metrics
+from src.minhash_lsh import (
+    EMPTY, PRIME, MinHashLSHRecommender, build_buckets, choose_bands, estimate_jaccard,
+    exact_jaccard, find_candidates, lsh_threshold, make_hash_params, minhash_signatures,
+    set_signature,
+)
+from src.split import build_queries, build_train, make_split
+
+
+def csr_from_sets(sets, n_tracks):
+    """Binary CSR matrix with one row per set of track indices."""
+    rows = np.concatenate([np.full(len(s), i) for i, s in enumerate(sets)])
+    cols = np.concatenate([np.asarray(s, dtype=np.int64) for s in sets])
+    X = sp.csr_matrix((np.ones(len(cols), dtype=np.float32), (rows, cols)),
+                      shape=(len(sets), n_tracks))
+    X.sort_indices()
+    return X
+
+
+def controlled_pairs(n_pairs=1000, n_tracks=100_000, seed=2026):
+    """Pairs of playlists whose true Jaccard is spread over 0 to 0.9.
+
+    Each pair has a union of N tracks; s of them are shared and the rest are split
+    between the two playlists, so the true Jaccard is s / N.
+    """
+    rng = np.random.default_rng(seed)
+    sets = []
+    for _ in range(n_pairs):
+        n_union = rng.integers(20, 201)
+        shared = rng.integers(0, int(0.9 * n_union) + 1)
+        tracks = rng.choice(n_tracks, size=n_union, replace=False)
+        only_a = rng.integers(0, n_union - shared + 1)
+        a_part = tracks[:shared + only_a]
+        b_part = np.concatenate([tracks[:shared], tracks[shared + only_a:]])
+        if len(a_part) == 0 or len(b_part) == 0:  # keep both playlists non-empty
+            a_part, b_part = tracks[:shared + 1], tracks[:shared + 1]
+        sets += [np.sort(a_part), np.sort(b_part)]
+    return csr_from_sets(sets, n_tracks)
+
+
+def test_hash_params_are_seeded_and_in_range():
+    a1, b1 = make_hash_params(128)
+    a2, b2 = make_hash_params(128)
+    assert np.array_equal(a1, a2) and np.array_equal(b1, b2)
+    assert np.all((a1 >= 1) & (a1 < PRIME)) and np.all((b1 >= 0) & (b1 < PRIME))
+
+
+def test_signature_matches_brute_force():
+    a, b = make_hash_params(16)
+    tracks = np.array([3, 17, 2_000_000, 42])
+    expected = [min((int(ai) * int(x) + int(bi)) % PRIME for x in tracks)
+                for ai, bi in zip(a, b)]
+    assert set_signature(tracks, a, b).tolist() == expected
+
+
+def test_signature_ignores_track_order_and_empty_sets():
+    a, b = make_hash_params(32)
+    assert np.array_equal(set_signature([5, 1, 9], a, b), set_signature([1, 5, 9], a, b))
+    assert np.all(set_signature([], a, b) == EMPTY)
+
+
+def test_estimated_jaccard_close_to_exact_on_1000_pairs():
+    """T6 acceptance check (plan.md, revised 2026-11-01).
+
+    With 128 hashes the estimate has standard deviation sqrt(J(1 - J) / 128), up to
+    about 0.044, so a strict 0.05 bound on every pair would fail by chance. Instead:
+    mean absolute error at most 0.05, and at least 95 percent of pairs within 3
+    standard deviations of the true value.
+    """
+    X = controlled_pairs()
+    a, b = make_hash_params(128)
+    sigs = minhash_signatures(X, a, b)
+    rows_a, rows_b = np.arange(0, X.shape[0], 2), np.arange(1, X.shape[0], 2)
+    exact = exact_jaccard(X, rows_a, rows_b)
+    est = estimate_jaccard(sigs[rows_a], sigs[rows_b])
+    assert exact.min() <= 0.05 and exact.max() >= 0.85  # pairs cover the range
+    err = np.abs(est - exact)
+    assert err.mean() <= 0.05
+    sd = np.sqrt(exact * (1 - exact) / 128)
+    assert np.mean(err <= 3 * sd + 1e-12) >= 0.95
+
+
+def test_disjoint_sets_estimate_zero_and_identical_sets_estimate_one():
+    a, b = make_hash_params(128)
+    s1, s2 = set_signature([1, 2, 3], a, b), set_signature([4, 5, 6], a, b)
+    assert estimate_jaccard(s1, s2) == 0.0  # each h_i is one-to-one on tracks
+    assert estimate_jaccard(s1, set_signature([3, 2, 1], a, b)) == 1.0
+
+
+def test_choose_bands():
+    assert choose_bands(128, 0.42) == (32, 4)
+    for t in [0.1, 0.3, 0.5, 0.8]:
+        bands, rows = choose_bands(128, t)
+        assert bands * rows <= 128
+        assert abs(lsh_threshold(bands, rows) - t) < 0.1
+
+
+def test_buckets_find_similar_and_skip_disjoint():
+    X = csr_from_sets([[0, 1, 2, 3], [0, 1, 2, 3], [50, 51, 52, 53]], n_tracks=100)
+    a, b = make_hash_params(128)
+    sigs = minhash_signatures(X, a, b)
+    tables = build_buckets(sigs, bands=32, rows=4, indexed_rows=np.arange(3))
+    cands = find_candidates(sigs[0], tables, rows=4)
+    assert cands.tolist() == [0, 1]  # identical rows collide; the disjoint row never can
+
+
+def test_hand_worked_recommendation():
+    # Neighbors of {0, 1, 2}: row 0 (J = 0.75) adds track 3, row 1 (J = 0.5) adds 9.
+    X = csr_from_sets([[0, 1, 2, 3], [0, 1, 2, 9, 10, 11], [50, 51, 52, 53]], n_tracks=100)
+    model = MinHashLSHRecommender(n_hashes=128, bands=128, rows=1)
+    model.fit(X)
+    query = csr_from_sets([[0, 1, 2]], n_tracks=100)
+    recs = model.recommend(query, k=10)
+    assert recs[0, 0] == 3
+    assert set(recs[0, 1:4].tolist()) == {9, 10, 11}  # all three come only from row 1
+    assert np.all(recs[0, 4:] == PAD)  # row 2 shares nothing, so nothing else scores
+
+
+def test_empty_rows_are_not_indexed():
+    X = csr_from_sets([[0, 1, 2], [5]], n_tracks=10)
+    X = sp.vstack([X, sp.csr_matrix((1, 10), dtype=np.float32)]).tocsr()
+    model = MinHashLSHRecommender(n_hashes=16, bands=16, rows=1)
+    model.fit(X)
+    empty_query = sp.csr_matrix((1, 10), dtype=np.float32)
+    assert np.all(model.recommend(empty_query, k=5) == PAD)
+
+
+def test_max_candidates_keeps_best_neighbors():
+    X = csr_from_sets([[0, 1, 2, 3], [0, 1, 7, 8], [0, 20, 21, 22]], n_tracks=100)
+    model = MinHashLSHRecommender(n_hashes=128, bands=128, rows=1, max_candidates=1)
+    model.fit(X)
+    nbrs, _ = model.neighbors(np.array([0, 1, 2]))
+    assert nbrs.tolist() == [0]
+
+
+def clustered_playlists(n_clusters=20, per_cluster=50, pool=40, length=20, seed=2026):
+    """Playlists that each draw tracks from their cluster's own pool of tracks."""
+    rng = np.random.default_rng(seed)
+    sets = [rng.choice(np.arange(c * pool, (c + 1) * pool), size=length, replace=False)
+            for c in range(n_clusters) for _ in range(per_cluster)]
+    return csr_from_sets(sets, n_tracks=n_clusters * pool)
+
+
+def test_recommend_contract_and_beats_random():
+    X = clustered_playlists()
+    split = make_split(X, n_test=100)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+    model = MinHashLSHRecommender(bands=64, rows=2)
+    model.fit(X_train)
+    k = 50
+    recs = model.recommend(queries, k=k)
+    assert_valid_recommendations(recs, queries, k=k)
+    recall = per_playlist_metrics(recs, split.hidden)["recall"].mean()
+    random_recall = k / X.shape[1]  # expected recall of uniform random picks
+    assert recall > 5 * random_recall
+    assert np.array_equal(recs, model.recommend(queries, k=k))  # deterministic
+
+
+def test_bands_times_rows_too_large_raises():
+    with pytest.raises(ValueError):
+        MinHashLSHRecommender(n_hashes=128, bands=33, rows=4)

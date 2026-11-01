@@ -104,7 +104,7 @@ Report the mean with a bootstrap 95 percent confidence interval across test play
 ### A. MinHash + LSH (set sketch)
 * Implement MinHash ourselves with numpy (universal hash family, `n_hashes` default 128). Optionally cross check against `datasketch` on a small sample.
 * LSH with bands and rows chosen from the target Jaccard threshold. Sweep (b, r) pairs.
-* Recommend: find candidate neighbor playlists via LSH on the query's signature, score each candidate track by the sum of estimated Jaccard of neighbors that contain it, drop query tracks, return top K.
+* Recommend: find candidate neighbor playlists via LSH on the query's signature, score each candidate track by the sum of estimated Jaccard of neighbors that contain it, drop query tracks, return top K. If fewer than K tracks score above 0, pad with -1; there is no popularity fallback, so the comparison measures the method alone.
 * Sanity experiment: on a 10k subset, compare LSH neighbors to exact Jaccard neighbors (brute force) and report neighbor recall.
 * Knobs to sweep: n_hashes, bands, rows, max candidates.
 
@@ -140,8 +140,8 @@ Report the mean with a bootstrap 95 percent confidence interval across test play
 
 | ID | Owner tool | Task | Acceptance check |
 |---|---|---|---|
-| T6 | [CC] | `minhash_lsh.py` core: signatures, banding, candidate lookup, scoring | Estimated Jaccard within 0.05 of exact on 1,000 random pairs |
-| T7 | [GH] | Vectorize MinHash signature computation and the bucket tables per the design from T6 | Same output as T6 reference on a 1k sample, at least 5x faster |
+| T6 | [CC] | `minhash_lsh.py` core: signatures, banding, candidate lookup, scoring | On 1,000 pairs with true Jaccard spread over 0 to 0.9: mean absolute error at most 0.05, and at least 95 percent of pairs within 3·sqrt(J(1−J)/n_hashes) of exact. (Revised 2026-11-01: a 0.05 bound on every pair fails about 18 percent of pairs by chance at 128 hashes, and random real pairs have J near 0, which tests nothing) |
+| T7 | [GH] | Vectorize `minhash_signatures` and replace the per-band dicts in `build_buckets` / `find_candidates` with sorted-array bucket tables (needed for memory at 1M). Keep the hash family, tie-breaking, and -1 padding from T6 | Identical signatures, candidate sets, and recommendations to the T6 reference on a 1k sample, at least 5x faster fit |
 | T8 | [CC] | `itemsets.py` pair mining via sparse co occurrence and rule scoring | Pair counts match a brute force count on a 1k sample |
 | T9 | [GH] | `svd_rec.py` wrapper with the Recommender interface, rank sweep config | Runs for k=64 on 100k and beats random |
 | T10 | [GH] | `bench.py`: wall time, peak RSS (psutil), index size, wrapped around fit and recommend | Reports plausible numbers on the popularity baseline |
