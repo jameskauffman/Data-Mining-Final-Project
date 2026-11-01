@@ -21,15 +21,19 @@ The project is a comparison of mining methods. A classifier is not the focus. Th
 
 ## 2. Open decisions (settle with the full team before coding)
 
-Defaults are listed so work can start. Change them only by agreement, and record any change here.
+Settled by the full team in T1 on 2026-11-01. Change them only by agreement, and record any change here.
 
-| Decision | Default | Why |
+| Decision | Agreed | Why |
 |---|---|---|
 | Track or artist level | Track level | Matches the proposal, richer signal |
 | Sets or multisets | Sets (dedupe repeated tracks) | Jaccard and itemsets assume sets |
-| Rare tracks | Drop tracks in fewer than 5 playlists for the main runs, keep full vocabulary for one ablation | Cuts noise and matrix width, but must be reported |
+| Track indexing across sizes | One global track index from the full 1M matrix. `playlists_10k.npz` and `playlists_100k.npz` are the first 10k and 100k rows of the full matrix, with the same columns | Hidden track indices and test rows mean the same thing at every size |
+| Rare tracks | Drop tracks in fewer than 5 playlists for the main runs, keep full vocabulary for one ablation. `data_prep.py` keeps the full vocabulary; the filter is a separate step after the split. Counts come from the training matrix of the size being run (hidden tracks excluded). Filtered columns are zeroed, never renumbered. Hidden sets are not changed by the filter, so a filtered hidden track counts as a miss | Cuts noise and matrix width, must be reported. Counting on the full data would let hidden tracks decide the vocabulary, and dropping filtered tracks from H would make the task look easier than it is |
 | Min playlist length for testing | 10 tracks | Need something to hide and something to query with |
-| Hidden fraction | 20 percent of tracks, at least 1 | Standard recovery setup |
+| Hidden fraction | 20 percent of tracks, at least 1 (floor of 0.2 x length) | Standard recovery setup |
+| Test playlists | 1,000, drawn once from eligible playlists in the first 10k rows, reused at every size | Same test set at 10k, 100k, 1M, so results are comparable |
+| Validation playlists | 1,000, same pool and rules, disjoint from the test rows. Used for all tuning (T16) | Test set is never used to pick settings |
+| Short recommendation lists | Pad with -1 up to K | Fixed (n_queries, K) shape; padding never counts as a hit |
 | Cutoff K | 500 recommendations per playlist | Matches RecSys Challenge 2018 |
 | Random seed | 2026 | Fixed everywhere |
 
@@ -69,7 +73,7 @@ Add `data/` and `results/*.parquet` to `.gitignore`. Raw data never goes in git.
 * `data/processed/tracks.parquet`: columns `track_idx`, `track_uri`, `track_name`, `artist_name`, `playlist_count`.
 * `data/processed/split.npz`: `test_rows` (sorted int array), `hidden_indptr` and `hidden_indices` (hidden[i] = `hidden_indices[hidden_indptr[i]:hidden_indptr[i+1]]`, a sorted int array of hidden track indices for test_rows[i], stored CSR style so loading needs no pickle), `seed`. Always read and write it with `src.split.load_split` / `save_split`, which return `hidden` as a list of arrays. (Changed 2026-11-01 from an object array.)
 * Training matrix = all rows except `test_rows`, plus each test row with its hidden tracks removed. The hidden tracks must never appear in any method's training data. Add a test that asserts this.
-* Subsets for scaling: `playlists_10k.npz`, `playlists_100k.npz`, full. Test rows are drawn once from a fixed pool and reused across sizes so results are comparable.
+* Subsets for scaling: `playlists_10k.npz`, `playlists_100k.npz`, full. The subsets are the first 10k and 100k rows of the full matrix and keep its full column count. Test rows are drawn once from the first 10k rows and reused across sizes so results are comparable (section 2).
 
 Every method exposes the same interface:
 
@@ -125,10 +129,11 @@ Report the mean with a bootstrap 95 percent confidence interval across test play
 
 | ID | Owner tool | Task | Acceptance check |
 |---|---|---|---|
-| T1 | [CC] | Confirm the open decisions in section 2 with the team and record them | Table updated and agreed by all three |
+| T1 | [CC] | Confirm the open decisions in section 2 with the team and record them | Table updated and agreed by all three (done 2026-11-01) |
 | T2 | [GH] | Repo skeleton, `requirements.txt`, `.gitignore`, `README.md` with setup steps | `pip install -r requirements.txt` works on a clean venv |
 | T3 | [GH] | `data_prep.py`: stream the 1,000 JSON files once, map `track_uri` to int index, build CSR, write `tracks.parquet`. Stream one file at a time, do not load 5.4 GB at once | Row count 1,000,000, col count 2,262,292, nnz about 66.3M before dedupe, matches the dataset stats script |
 | T4 | [CC] | `split.py` and `metrics.py`: seeded hold out, leakage test, metrics with bootstrap CI | Unit tests: perfect recommender gives recall 1.0, empty gives 0.0, hidden tracks absent from training |
+| T4b | [CC] | `python -m src.split`: build the test and validation splits from the full matrix and write `split.npz` and `split_val.npz` (same format) | Rerunning gives identical files; validation rows disjoint from test rows; all rows in the first 10k |
 | T5 | [GH] | `baselines.py` and `run_experiment.py` CLI that runs any Recommender and appends a row to `results/runs.csv` | `python -m src.run_experiment --method popularity --size 10k` writes one row |
 
 ### Phase 2: First working versions on 100k (Nov 4 to Nov 8)
