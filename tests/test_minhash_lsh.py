@@ -4,9 +4,10 @@ import scipy.sparse as sp
 
 from src.metrics import PAD, assert_valid_recommendations, per_playlist_metrics
 from src.minhash_lsh import (
-    EMPTY, PRIME, MinHashLSHRecommender, build_buckets, choose_bands, estimate_jaccard,
-    exact_jaccard, find_candidates, lsh_threshold, make_hash_params, minhash_signatures,
-    set_signature,
+    EMPTY, PRIME, MinHashLSHFastRecommender, MinHashLSHRecommender, build_bucket_tables_fast,
+    build_buckets, choose_bands, estimate_jaccard, exact_jaccard, find_candidates,
+    find_candidates_fast, lsh_threshold, make_hash_params, minhash_signatures,
+    minhash_signatures_fast, set_signature,
 )
 from src.split import build_queries, build_train, make_split
 
@@ -164,3 +165,35 @@ def test_recommend_contract_and_beats_random():
 def test_bands_times_rows_too_large_raises():
     with pytest.raises(ValueError):
         MinHashLSHRecommender(n_hashes=128, bands=33, rows=4)
+
+
+def test_fast_reference_outputs_match_on_1k_sample():
+    X = clustered_playlists(n_clusters=20, per_cluster=50)
+    split = make_split(X, n_test=100)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+
+    n_hashes = 128
+    bands = 32
+    rows = 4
+
+    ref = MinHashLSHRecommender(n_hashes=n_hashes, bands=bands, rows=rows, seed=2026)
+    fast = MinHashLSHFastRecommender(n_hashes=n_hashes, bands=bands, rows=rows, seed=2026)
+    ref.fit(X_train)
+    fast.fit(X_train)
+
+    assert np.array_equal(ref.signatures, fast.signatures)
+
+    nonempty = np.flatnonzero(np.diff(X_train.indptr) > 0)
+    ref_tables = build_buckets(ref.signatures, bands, rows, nonempty)
+    fast_tables = build_bucket_tables_fast(ref.signatures, bands, rows, nonempty)
+    for q in queries[:20]:
+        query_tracks = q.indices
+        query_sig = set_signature(query_tracks, ref.a, ref.b)
+        c_ref = find_candidates(query_sig, ref_tables, rows)
+        c_fast = find_candidates_fast(query_sig, fast_tables, rows)
+        assert np.array_equal(c_ref, c_fast)
+
+    recs_ref = ref.recommend(queries, k=50)
+    recs_fast = fast.recommend(queries, k=50)
+    assert np.array_equal(recs_ref, recs_fast)

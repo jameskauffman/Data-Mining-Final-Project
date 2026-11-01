@@ -63,6 +63,26 @@ def minhash_signatures(X, a, b):
     return sigs
 
 
+def minhash_signatures_fast(X, a, b):
+    """Vectorized MinHash signatures computed hash-by-hash over CSR storage."""
+    if X.shape[1] >= PRIME:
+        raise ValueError("track indices must be smaller than PRIME")
+    n_rows = X.shape[0]
+    n_hashes = len(a)
+    sigs = np.full((n_rows, n_hashes), EMPTY, dtype=np.uint32)
+    lengths = np.diff(X.indptr)
+    nonempty = np.flatnonzero(lengths > 0)
+    if nonempty.size == 0:
+        return sigs
+    starts = X.indptr[nonempty]
+    cols = X.indices.astype(np.int64, copy=False)
+    for i in range(n_hashes):
+        vals = (a[i] * cols + b[i]) % PRIME
+        mins = np.minimum.reduceat(vals, starts)
+        sigs[nonempty, i] = mins.astype(np.uint32, copy=False)
+    return sigs
+
+
 def estimate_jaccard(sig_a, sig_b):
     """Fraction of signature positions where the two signatures agree.
 
@@ -125,6 +145,27 @@ def build_buckets(sigs, bands, rows, indexed_rows):
             for table in tables]
 
 
+def build_bucket_tables_fast(sigs, bands, rows, indexed_rows):
+    """Array-backed bucket tables for each band.
+
+    Each band stores sorted unique keys plus a contiguous member array so lookups
+    use binary search and slices instead of Python dicts of arrays.
+    """
+    tables = []
+    keyed_dtype = np.dtype(f"V{4 * rows}")
+    indexed_rows = np.asarray(indexed_rows, dtype=np.int64)
+
+    for band in range(bands):
+        band_slice = slice(band * rows, (band + 1) * rows)
+        keys = np.ascontiguousarray(sigs[indexed_rows, band_slice]).view(keyed_dtype).ravel()
+        order = np.argsort(keys, kind="mergesort")
+        keys_sorted = keys[order]
+        members_sorted = indexed_rows[order]
+        unique_keys, starts = np.unique(keys_sorted, return_index=True)
+        tables.append((unique_keys, starts, members_sorted))
+    return tables
+
+
 def find_candidates(query_sig, tables, rows):
     """Sorted unique rows that share at least one band bucket with the query."""
     hits = []
@@ -132,6 +173,27 @@ def find_candidates(query_sig, tables, rows):
         members = table.get(_band_key(query_sig, band, rows))
         if members is not None:
             hits.append(members)
+    if not hits:
+        return np.array([], dtype=np.int64)
+    return np.unique(np.concatenate(hits))
+
+
+def find_candidates_fast(query_sig, tables, rows):
+    """Sorted unique candidate rows from the array-backed bucket tables."""
+    hits = []
+    keyed_dtype = np.dtype(f"V{4 * rows}")
+    for band, (keys, starts, members) in enumerate(tables):
+        band_slice = slice(band * rows, (band + 1) * rows)
+        qkey = np.ascontiguousarray(query_sig[band_slice]).view(keyed_dtype).ravel()
+        pos = np.searchsorted(keys, qkey)
+        if pos.size == 0:
+            continue
+        pos = int(pos[0])
+        if pos >= len(keys) or keys[pos] != qkey[0]:
+            continue
+        start = int(starts[pos])
+        end = int(starts[pos + 1]) if pos + 1 < len(starts) else len(members)
+        hits.append(members[start:end])
     if not hits:
         return np.array([], dtype=np.int64)
     return np.unique(np.concatenate(hits))
@@ -205,4 +267,57 @@ class MinHashLSHRecommender:
         """Size of the signatures plus the bucket arrays, in MB (dict overhead not counted)."""
         n_bytes = self.signatures.nbytes
         n_bytes += sum(m.nbytes for table in self.tables for m in table.values())
+        return n_bytes / 1e6
+
+
+class MinHashLSHFastRecommender:
+    """Faster MinHash+LSH with vectorized signatures and array-backed bucket tables."""
+
+    name = "minhash_lsh_fast"
+
+    def __init__(self, n_hashes=128, bands=32, rows=4, max_candidates=1000, seed=SEED):
+        if bands * rows > n_hashes:
+            raise ValueError("bands * rows must be at most n_hashes")
+        self.n_hashes = n_hashes
+        self.bands = bands
+        self.rows = rows
+        self.max_candidates = max_candidates
+        self.seed = seed
+
+    def fit(self, X_train):
+        self.X_train = X_train
+        self.a, self.b = make_hash_params(self.n_hashes, self.seed)
+        self.signatures = minhash_signatures_fast(X_train, self.a, self.b)
+        nonempty = np.flatnonzero(np.diff(X_train.indptr) > 0)
+        self.tables = build_bucket_tables_fast(self.signatures, self.bands, self.rows, nonempty)
+
+    def neighbors(self, query_tracks):
+        query_sig = set_signature(query_tracks, self.a, self.b)
+        cands = find_candidates_fast(query_sig, self.tables, self.rows)
+        est = estimate_jaccard(self.signatures[cands], query_sig)
+        if len(cands) > self.max_candidates:
+            keep = np.lexsort((cands, -est))[: self.max_candidates]
+            cands, est = cands[keep], est[keep]
+        return cands, est
+
+    def recommend(self, query_rows, k=500):
+        recs = np.full((query_rows.shape[0], k), PAD, dtype=np.int64)
+        for i in range(query_rows.shape[0]):
+            query_tracks = query_rows.indices[query_rows.indptr[i] : query_rows.indptr[i + 1]]
+            nbrs, weights = self.neighbors(query_tracks)
+            if len(nbrs) == 0:
+                continue
+            sub = self.X_train[nbrs]
+            votes = np.repeat(weights, np.diff(sub.indptr))
+            tracks, which = np.unique(sub.indices, return_inverse=True)
+            scores = np.bincount(which, weights=votes)
+            keep = ~np.isin(tracks, query_tracks) & (scores > 0)
+            tracks, scores = tracks[keep], scores[keep]
+            order = np.lexsort((tracks, -scores))[:k]
+            recs[i, : len(order)] = tracks[order]
+        return recs
+
+    def index_size_mb(self):
+        n_bytes = self.signatures.nbytes
+        n_bytes += sum(keys.nbytes + starts.nbytes + members.nbytes for keys, starts, members in self.tables)
         return n_bytes / 1e6
