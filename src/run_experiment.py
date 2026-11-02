@@ -20,6 +20,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from .baselines import make_recommender
+from .frequent_itemsets import FrequentItemsetsRecommender
 from .metrics import assert_valid_recommendations, summarize
 from .minhash_lsh import MinHashLSHFastRecommender
 from .split import (
@@ -27,7 +28,7 @@ from .split import (
     filter_rare_tracks, load_split,
 )
 
-METHODS = ("popularity", "random", "minhash_lsh")
+METHODS = ("popularity", "random", "minhash_lsh", "frequent_itemsets")
 
 
 def matrix_path_for_size(processed_dir: Path, size: str) -> Path:
@@ -61,6 +62,8 @@ def build_method(method: str, params: dict, seed=SEED):
         return make_recommender(method, seed=seed)
     if method == "minhash_lsh":
         return MinHashLSHFastRecommender(seed=seed, **params)
+    if method == "frequent_itemsets":
+        return FrequentItemsetsRecommender(**params)
     raise ValueError(f"unknown method: {method}")
 
 
