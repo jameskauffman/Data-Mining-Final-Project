@@ -1,4 +1,5 @@
 import csv
+import json
 
 import numpy as np
 import pytest
@@ -7,8 +8,8 @@ import scipy.sparse as sp
 from src.run_experiment import (
     append_result_row,
     main,
+    check_split_fits,
     matrix_path_for_size,
-    restrict_split_to_rows,
     run_once,
 )
 from src.split import Split, make_split, save_split
@@ -36,7 +37,7 @@ def test_matrix_path_for_size(tmp_path):
         matrix_path_for_size(tmp_path, "tiny")
 
 
-def test_restrict_split_to_rows():
+def test_check_split_fits():
     split = Split(
         test_rows=np.array([0, 2, 5, 8], dtype=np.int64),
         hidden=[
@@ -47,11 +48,9 @@ def test_restrict_split_to_rows():
         ],
         seed=2026,
     )
-    reduced = restrict_split_to_rows(split, n_rows=6)
-    assert reduced.test_rows.tolist() == [0, 2, 5]
-    assert [h.tolist() for h in reduced.hidden] == [[1], [2], [3]]
-    with pytest.raises(ValueError):
-        restrict_split_to_rows(split, n_rows=0)
+    check_split_fits(split, n_rows=9)  # every row fits: no error
+    with pytest.raises(ValueError):  # row 8 is outside: never trim silently
+        check_split_fits(split, n_rows=6)
 
 
 def test_append_result_row_creates_csv(tmp_path):
@@ -85,6 +84,7 @@ def test_run_once_runs_end_to_end(tmp_path):
         processed_dir=processed,
         split_path=processed / "split.npz",
         seed=2026,
+        min_track_count=0,
     )
     assert row["method"] == "popularity"
     assert row["size"] == "10k"
@@ -119,6 +119,8 @@ def test_main_appends_a_result_row(tmp_path):
             str(processed / "split.npz"),
             "--results-csv",
             str(results_csv),
+            "--min-track-count",
+            "0",
         ]
     )
 
@@ -126,3 +128,44 @@ def test_main_appends_a_result_row(tmp_path):
         rows = list(csv.DictReader(f))
     assert len(rows) == 1
     assert rows[0]["method"] == "random"
+
+
+def _write_processed(tmp_path, X):
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    for name in ["playlists.npz", "playlists_10k.npz", "playlists_100k.npz"]:
+        sp.save_npz(processed / name, X)
+    save_split(processed / "split.npz", make_split(X, n_test=2, min_len=2, seed=2026))
+    return processed
+
+
+def test_append_result_row_rejects_different_columns(tmp_path):
+    out = tmp_path / "runs.csv"
+    append_result_row(out, {"method": "popularity", "recall_mean": 0.1})
+    with pytest.raises(ValueError):
+        append_result_row(out, {"method": "popularity", "params": "{}", "recall_mean": 0.1})
+
+
+def test_minhash_run_records_params_and_filter(tmp_path):
+    processed = _write_processed(tmp_path, _make_matrix())
+    row = run_once(
+        method="minhash_lsh", size="10k", k=3, processed_dir=processed,
+        split_path=processed / "split.npz", min_track_count=0,
+        params={"n_hashes": 16, "bands": 16, "rows": 1, "max_candidates": 10},
+    )
+    assert json.loads(row["params"])["bands"] == 16
+    assert row["min_track_count"] == 0
+    assert row["n_tracks_kept"] == 5
+
+
+def test_rare_track_filter_applies_to_training_and_queries(tmp_path):
+    # Every track is in at most 3 of the 6 playlists, so min_track_count=5 removes
+    # them all: queries come out empty and nothing can be recovered.
+    processed = _write_processed(tmp_path, _make_matrix())
+    row = run_once(
+        method="minhash_lsh", size="10k", k=3, processed_dir=processed,
+        split_path=processed / "split.npz", min_track_count=5,
+    )
+    assert row["n_tracks_kept"] == 0
+    assert row["n_empty_queries"] == 2
+    assert row["recall_mean"] == 0.0

@@ -9,6 +9,7 @@ Typical use:
     split = make_split(X, n_test=1000)
     X_train = build_train(X, split)
     assert_no_leakage(X_train, split)
+    X_train, kept = filter_rare_tracks(X_train)
     queries = build_queries(X_train, split)
 
 Build the saved test and validation splits from the full matrix (plan.md T4b):
@@ -29,6 +30,7 @@ HIDDEN_FRAC = 0.2
 N_TEST = 1000
 N_VAL = 1000
 POOL_SIZE = 10_000
+MIN_TRACK_COUNT = 5
 
 
 @dataclass
@@ -142,6 +144,25 @@ def build_train(X, split):
         X_train.data[start + np.flatnonzero(is_hidden)] = 0
     X_train.eliminate_zeros()
     return X_train
+
+
+def filter_rare_tracks(X_train, min_count=MIN_TRACK_COUNT):
+    """Remove tracks that appear in fewer than min_count training playlists.
+
+    Plan.md section 2: counts come from X_train, so hidden tracks never decide which
+    tracks are kept. Removed tracks keep their column index (their column is just
+    empty), so track indices and hidden sets still line up. Hidden sets are not
+    changed: a hidden track that was removed cannot be recommended and counts as a
+    miss. Use min_count=0 for the full-vocabulary ablation.
+    Returns (filtered copy of X_train, boolean array marking the kept tracks).
+    """
+    # In a binary matrix, how often a column index appears = how many playlists have it.
+    counts = np.bincount(X_train.indices, minlength=X_train.shape[1])
+    keep = counts >= min_count
+    X_filtered = X_train.copy()
+    X_filtered.data[~keep[X_filtered.indices]] = 0
+    X_filtered.eliminate_zeros()
+    return X_filtered, keep
 
 
 def build_queries(X_train, split):

@@ -4,7 +4,7 @@ import scipy.sparse as sp
 
 from src.split import (
     Split, assert_no_leakage, build_queries, build_train, choose_test_rows,
-    eligible_rows, hide_tracks, load_split, main, make_split,
+    eligible_rows, filter_rare_tracks, hide_tracks, load_split, main, make_split,
     make_test_and_val_splits, save_split,
 )
 
@@ -188,3 +188,29 @@ def test_cli_rerun_gives_identical_splits(X, tmp_path):
         b = load_split(tmp_path / "run2" / name)
         assert np.array_equal(a.test_rows, b.test_rows)
         assert all(np.array_equal(h1, h2) for h1, h2 in zip(a.hidden, b.hidden))
+
+
+def test_filter_rare_tracks_counts_training_rows_only():
+    # Track 0 is in 3 playlists, track 1 in 2, track 2 in 1.
+    X = sp.csr_matrix(np.array([[1, 1, 1], [1, 1, 0], [1, 0, 0]], dtype=np.float32))
+    X_filtered, keep = filter_rare_tracks(X, min_count=2)
+    assert keep.tolist() == [True, True, False]
+    assert X_filtered.shape == X.shape  # columns are emptied, never renumbered
+    assert X_filtered[:, 2].nnz == 0
+    assert np.array_equal(X_filtered[:, :2].toarray(), X[:, :2].toarray())
+    assert X.nnz == 6  # the input is not modified
+
+
+def test_filter_ignores_hidden_occurrences(X):
+    # A track's count must not include the playlists it was hidden from.
+    split = make_split(X, n_test=50)
+    X_train = build_train(X, split)
+    _, keep = filter_rare_tracks(X_train, min_count=3)
+    train_counts = np.bincount(X_train.indices, minlength=X.shape[1])
+    assert np.array_equal(keep, train_counts >= 3)
+    assert_no_leakage(filter_rare_tracks(X_train, 3)[0], split)
+
+
+def test_filter_min_count_zero_keeps_everything(X):
+    X_filtered, keep = filter_rare_tracks(X, min_count=0)
+    assert keep.all() and (X_filtered != X).nnz == 0

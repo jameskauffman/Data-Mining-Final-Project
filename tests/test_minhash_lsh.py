@@ -197,3 +197,27 @@ def test_fast_reference_outputs_match_on_1k_sample():
     recs_ref = ref.recommend(queries, k=50)
     recs_fast = fast.recommend(queries, k=50)
     assert np.array_equal(recs_ref, recs_fast)
+
+
+def test_fast_signatures_handle_empty_rows_and_block_edges():
+    X = csr_from_sets([[1, 2], [3], [4, 5, 6], [7]], n_tracks=10)
+    empty = sp.csr_matrix((1, 10), dtype=np.float32)
+    # Empty rows at the start, middle, and end, with blocks that split them up.
+    X = sp.vstack([empty, X[:2], empty, empty, X[2:], empty]).tocsr()
+    a, b = make_hash_params(32)
+    for block in (1, 2, 3, 256):
+        assert np.array_equal(minhash_signatures_fast(X, a, b, block=block),
+                              minhash_signatures(X, a, b))
+
+
+def test_fast_tables_match_dict_tables_with_no_rows_indexed():
+    a, b = make_hash_params(16)
+    sigs = minhash_signatures(csr_from_sets([[1, 2]], n_tracks=5), a, b)
+    tables = build_bucket_tables_fast(sigs, bands=4, rows=4, indexed_rows=[])
+    assert find_candidates_fast(sigs[0], tables, rows=4).size == 0
+
+
+def test_fast_recommender_reuses_reference_scoring():
+    # T7 must only replace the build steps; scoring is inherited, not copied.
+    assert MinHashLSHFastRecommender.recommend is MinHashLSHRecommender.recommend
+    assert MinHashLSHFastRecommender.neighbors is MinHashLSHRecommender.neighbors
