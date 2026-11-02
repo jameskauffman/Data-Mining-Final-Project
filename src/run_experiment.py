@@ -27,8 +27,9 @@ from .split import (
     MIN_TRACK_COUNT, SEED, assert_no_leakage, build_queries, build_train,
     filter_rare_tracks, load_split,
 )
+from .svd_rec import TruncatedSVDRecommender
 
-METHODS = ("popularity", "random", "minhash_lsh", "frequent_itemsets")
+METHODS = ("popularity", "random", "minhash_lsh", "frequent_itemsets", "svd")
 
 
 def matrix_path_for_size(processed_dir: Path, size: str) -> Path:
@@ -64,6 +65,8 @@ def build_method(method: str, params: dict, seed=SEED):
         return MinHashLSHFastRecommender(seed=seed, **params)
     if method == "frequent_itemsets":
         return FrequentItemsetsRecommender(**params)
+    if method == "svd":
+        return TruncatedSVDRecommender(seed=seed, **params)
     raise ValueError(f"unknown method: {method}")
 
 
@@ -149,12 +152,17 @@ def main(argv=None):
     lsh.add_argument("--bands", type=int, default=32)
     lsh.add_argument("--rows", type=int, default=4)
     lsh.add_argument("--max-candidates", type=int, default=1000)
+    svd = parser.add_argument_group("svd options")
+    svd.add_argument("--rank", type=int, default=64)
+    svd.add_argument("--svd-method", choices=["power", "scipy"], default="power")
     args = parser.parse_args(argv)
 
     params = {}
     if args.method == "minhash_lsh":
         params = {"n_hashes": args.n_hashes, "bands": args.bands, "rows": args.rows,
                   "max_candidates": args.max_candidates}
+    elif args.method == "svd":
+        params = {"rank": args.rank, "method": args.svd_method}
 
     row = run_once(
         method=args.method,
