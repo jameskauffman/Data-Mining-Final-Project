@@ -148,9 +148,9 @@ Report the mean with a bootstrap 95 percent confidence interval across test play
 | T10 | [GH] | `bench.py`: wall time, peak RSS (psutil), index size, wrapped around fit and recommend | Reports plausible numbers on the popularity baseline |
 | T11 | [CC] | First full comparison on 100k, all methods plus baselines. Review for leakage and bugs | Table of Recall@500 and NDCG for 5 methods in `results/` |
 
-### Phase 3: Intermediate report (Nov 9 to Nov 11)
+### Phase 3: Intermediate report (due Nov 3)
 
-Due Nov 11 at 10am, at most 1 page per student, so 3 pages total.
+Due Nov 3 (corrected 2026-11-02; earlier drafts said Nov 11), at most 1 page per student, so 3 pages total.
 
 | ID | Owner tool | Task |
 |---|---|---|
