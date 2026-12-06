@@ -4,7 +4,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from src.metrics import PAD
-from src.svd_rec import TruncatedSVDRecommender, power_method_svd
+from src.svd_rec import TruncatedSVDRecommender, idf_weights, power_method_svd, top_k
 
 
 def theme_playlists(n=600, n_themes=6, songs_per_theme=40, length=15, seed=0):
@@ -61,3 +61,41 @@ def test_recommends_songs_from_the_same_theme():
         recs = model.recommend(X[:100], k=per - 15)
         same_theme = np.mean([(recs[i] // per == themes[i]).mean() for i in range(100)])
         assert same_theme > 0.95, method
+
+
+def test_top_k_matches_a_full_sort():
+    rng = np.random.default_rng(1)
+    scores = rng.integers(0, 20, 5000).astype(float)  # lots of ties
+    scores[rng.choice(5000, 300, replace=False)] = -np.inf
+    for k in (1, 10, 500, 4800, 6000):
+        assert np.array_equal(top_k(scores, k), np.argsort(-scores, kind="stable")[:k])
+
+
+def test_idf_weights_use_playlist_counts():
+    A = sp.csr_matrix(np.array([[1, 1, 0], [1, 0, 0], [1, 0, 1], [1, 1, 0]], dtype=float))
+    assert np.allclose(idf_weights(A), np.log([4 / 4, 4 / 2, 4 / 1]))
+
+
+def test_idf_still_recommends_songs_from_the_same_theme():
+    X, themes, per = theme_playlists()
+    for rescale in (False, True):
+        model = TruncatedSVDRecommender(rank=6, method="scipy", weighting="idf", rescale=rescale)
+        model.fit(X)
+        recs = model.recommend(X[:100], k=per - 15)
+        same_theme = np.mean([(recs[i] // per == themes[i]).mean() for i in range(100)])
+        assert same_theme > 0.95, rescale
+
+
+def test_idf_never_recommends_a_song_in_every_playlist():
+    """That song gets weight 0, so it must still be caught as already in the playlist."""
+    X, _, _ = theme_playlists()
+    X = sp.hstack([X, np.ones((X.shape[0], 1))]).tocsr()
+    everywhere = X.shape[1] - 1
+    for rescale in (False, True):
+        model = TruncatedSVDRecommender(rank=6, method="scipy", weighting="idf", rescale=rescale)
+        model.fit(X)
+        recs = model.recommend(X[:50], k=40)
+        assert not (recs == everywhere).any()
+        for i in range(50):
+            row = recs[i][recs[i] != PAD]
+            assert not np.isin(row, X[i].indices).any()

@@ -10,6 +10,7 @@ from src.run_experiment import (
     main,
     check_split_fits,
     matrix_path_for_size,
+    peak_rss_added_mb,
     run_once,
 )
 from src.split import Split, make_split, save_split
@@ -169,3 +170,28 @@ def test_rare_track_filter_applies_to_training_and_queries(tmp_path):
     assert row["n_tracks_kept"] == 0
     assert row["n_empty_queries"] == 2
     assert row["recall_mean"] == 0.0
+
+
+def test_peak_rss_added_mb_sees_a_big_allocation():
+    def allocate():
+        a = np.ones(50 * 2**20 // 8)  # 50 MB, touched so it is really resident
+        return a.sum()
+
+    total, mb = peak_rss_added_mb(allocate)
+    assert total == 50 * 2**20 // 8
+    assert 35 < mb < 200
+
+
+def test_svd_idf_run_records_params_and_memory(tmp_path):
+    processed = _write_processed(tmp_path, _make_matrix())
+    results_csv = tmp_path / "runs.csv"
+    main(["--method", "svd", "--size", "10k", "--k", "3", "--rank", "2",
+          "--svd-method", "scipy", "--svd-weighting", "idf", "--svd-rescale",
+          "--measure-memory", "--min-track-count", "0",
+          "--processed-dir", str(processed), "--split-path", str(processed / "split.npz"),
+          "--results-csv", str(results_csv)])
+    with results_csv.open("r", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert json.loads(rows[0]["params"]) == {"method": "scipy", "rank": 2,
+                                             "weighting": "idf", "rescale": True}
+    assert float(rows[0]["peak_mem_mb"]) >= 0

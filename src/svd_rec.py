@@ -10,9 +10,14 @@ scores = q V_k V_k^T. Songs that fit the playlist's themes get high scores.
 V_k comes from the power method (M4D 7.4): repeat u = A^T (A u) to find the top right
 singular vector, factor it out, then repeat for the next one. scipy's svds does the same
 job much faster, so method="scipy" is there to check our answer and to compare speed.
+
+weighting="idf" scales each song's column by log(N / number of playlists with it) before
+the SVD, so huge hits don't take over the first themes. rescale=True divides the scores
+back by the same weights, so the ranking isn't pushed toward rare songs on purpose.
 """
 
 import numpy as np
+import scipy.sparse as sp
 from scipy.sparse.linalg import svds
 
 from .metrics import PAD
@@ -42,17 +47,45 @@ def power_method_svd(A, k, q=100, seed=SEED):
     return s, V
 
 
+def idf_weights(A):
+    """log(N / n_j) for every column, where n_j is how many rows of A have song j.
+
+    Comes from the training matrix only, so hidden songs never affect the weights.
+    A song in every playlist gets weight 0, a song in one playlist gets log N.
+    """
+    counts = np.bincount(A.indices, minlength=A.shape[1])
+    return np.log(A.shape[0] / counts)
+
+
+def top_k(scores, k):
+    """Indices of the k largest scores, best first, ties going to the lower index.
+
+    Same answer as np.argsort(-scores, kind="stable")[:k], but only the songs that can
+    make the top k get fully sorted, which matters when there are 600k songs.
+    """
+    if k >= len(scores):
+        return np.argsort(-scores, kind="stable")
+    cut = np.partition(scores, -k)[-k]  # the k-th largest score
+    cand = np.flatnonzero(scores >= cut)  # keep every tie at the cut so nothing is lost
+    return cand[np.argsort(-scores[cand], kind="stable")][:k]
+
+
 class TruncatedSVDRecommender:
     """Recommend songs from the rank-k reconstruction q V_k V_k^T."""
 
     name = "svd"
 
-    def __init__(self, rank=64, method="power", n_iter=100, seed=SEED):
+    def __init__(self, rank=64, method="power", n_iter=100, weighting="none",
+                 rescale=False, seed=SEED):
         if method not in ("power", "scipy"):
             raise ValueError(f"method must be 'power' or 'scipy', got {method}")
+        if weighting not in ("none", "idf"):
+            raise ValueError(f"weighting must be 'none' or 'idf', got {weighting}")
         self.rank = rank
         self.method = method
         self.n_iter = n_iter
+        self.weighting = weighting
+        self.rescale = rescale
         self.seed = seed
 
     def fit(self, X_train):
@@ -61,6 +94,12 @@ class TruncatedSVDRecommender:
         counts = np.asarray(X_train.sum(axis=0)).ravel()
         self.cols = np.flatnonzero(counts)
         A = X_train[:, self.cols].astype(np.float64)
+
+        # Same weights go on the queries in recommend, so both live in the same space.
+        self.weights = np.ones(len(self.cols))
+        if self.weighting == "idf":
+            self.weights = idf_weights(A)
+            A = (A @ sp.diags(self.weights)).tocsr()
 
         if self.method == "power":
             s, V = power_method_svd(A, self.rank, q=self.n_iter, seed=self.seed)
@@ -72,16 +111,24 @@ class TruncatedSVDRecommender:
         self.V = V  # (rank, number of kept songs), this is V_k^T
 
     def recommend(self, query_rows, k=500):
-        Q = query_rows[:, self.cols]
+        Q = query_rows[:, self.cols].tocsr()
         recs = np.full((Q.shape[0], k), PAD, dtype=np.int64)
-        # Do 100 playlists at a time so the dense score matrix stays small.
-        for start in range(0, Q.shape[0], 100):
-            Qb = Q[start:start + 100]
-            scores = (Qb @ self.V.T) @ self.V  # project onto the top k directions and back
+        # The dense score matrix is (batch x songs), so keep it at about 20M numbers
+        # (160 MB). That's 100 playlists at 100k and about 30 at 1M.
+        batch = max(1, min(100, 20_000_000 // len(self.cols)))
+        for start in range(0, Q.shape[0], batch):
+            Qb = Q[start:start + batch]
+            Qw = Qb @ sp.diags(self.weights)  # same weights the SVD was fit on
+            scores = (Qw @ self.V.T) @ self.V  # project onto the top k directions and back
+            if self.rescale:
+                # Back to the 0/1 scale. A weight of 0 means the song is in every
+                # training playlist, so it gets a score of 0 instead of dividing by 0.
+                scores = np.divide(scores, self.weights, out=np.zeros_like(scores),
+                                   where=self.weights > 0)
             rows, cols = Qb.nonzero()
             scores[rows, cols] = -np.inf  # can't recommend a song already in the playlist
             for i in range(scores.shape[0]):
-                top = np.argsort(-scores[i], kind="stable")[:k]
+                top = top_k(scores[i], k)
                 top = top[np.isfinite(scores[i, top])]
                 recs[start + i, :len(top)] = self.cols[top]
         return recs

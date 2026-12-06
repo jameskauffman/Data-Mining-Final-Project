@@ -50,6 +50,8 @@ python -m src.run_experiment --method popularity --size 10k
 * `--split-path data/processed/split_val.npz` while tuning. Never tune on the test split.
 * `--min-track-count 0` for the full-vocabulary ablation (the default 5 drops rare tracks, plan.md section 2).
 * `--bands`, `--rows`, `--n-hashes`, `--max-candidates` for MinHash/LSH.
+* `--rank`, `--svd-method power|scipy`, `--svd-weighting none|idf`, `--svd-rescale` for SVD. `python -m notebooks.svd_experiments --help` runs the whole SVD sweep.
+* `--measure-memory` adds a `peak_mem_mb` column (memory added during fit + recommend). Write those runs to their own CSV.
 
 ## AI use
 
