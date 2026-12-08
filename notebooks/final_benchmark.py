@@ -73,9 +73,12 @@ def final_configs(methods=None):
         "minhash_lsh": None,
         # Exact Jaccard kNN (M4), picked on validation by the same rule; read below.
         "exact_knn": None,
-        # TODO(Mueez): confirm the final settings. The runner has no flags for min_support,
-        # min_confidence or max_tracks yet, so this runs the class defaults (20, 0.05, 2000).
-        "frequent_itemsets": [],
+        # Mueez's final Frequent Itemsets configuration, selected on validation.
+    "frequent_itemsets": [
+    "--min-support", "10",
+    "--min-confidence", "0.02",
+    "--max-tracks", "5000",
+],
         # Lochlan's final SVD, picked on validation (docs/svd_results.md): idf, k = 256,
         # scipy eigsh, ncv 320. float32 gives the same recall as float64 and half the memory.
         "svd": ["--rank", "256", "--svd-method", "scipy", "--svd-weighting", "idf",

@@ -309,6 +309,12 @@ def main(argv=None):
     knn = parser.add_argument_group("exact_knn options")
     knn.add_argument("--n-neighbors", type=int, default=50,
                      help="how many exact-Jaccard neighbors vote")
+
+    itemsets = parser.add_argument_group("frequent_itemsets options")
+    itemsets.add_argument("--min-support", type=int, default=20)
+    itemsets.add_argument("--min-confidence", type=float, default=0.05)
+    itemsets.add_argument("--max-tracks", type=int, default=2000)
+
     svd = parser.add_argument_group("svd options")
     svd.add_argument("--rank", type=int, default=64)
     svd.add_argument("--svd-method", choices=["power", "scipy"], default="power")
@@ -327,7 +333,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     params = {}
-    if args.method == "minhash_lsh":
+    if args.method == "frequent_itemsets":
+        params = {
+            "min_support": args.min_support,
+            "min_confidence": args.min_confidence,
+            "max_tracks": args.max_tracks,
+        }
+    elif args.method == "minhash_lsh":
         params = {"n_hashes": args.n_hashes, "bands": args.bands, "rows": args.rows,
                   "max_candidates": args.max_candidates}
         if args.weight_power != 1.0:
