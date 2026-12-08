@@ -11,6 +11,7 @@ from src.run_experiment import (
     append_result_row,
     main,
     check_split_fits,
+    frac_short_lists,
     matrix_path_for_size,
     peak_rss_added_mb,
     prepare_run,
@@ -381,3 +382,52 @@ def test_max_candidates_zero_passes_through(tmp_path):
     assert row["method"] == "minhash_lsh"
     # max_candidates=0 means no cap; run should complete without error
     assert 0.0 <= row["recall_mean"] <= 1.0
+
+
+def test_frac_short_lists_counts_rows_with_padding():
+    recs = np.array([[3, 1, 2], [4, -1, -1], [0, 5, -1], [7, 8, 9]])
+    assert frac_short_lists(recs) == 0.5
+
+
+def test_svd_knn_run_records_neighbors_and_short_lists(tmp_path):
+    processed = _write_processed(tmp_path, _make_matrix())
+    results_csv = tmp_path / "runs.csv"
+    main(["--method", "svd_knn", "--size", "10k", "--k", "3", "--rank", "2",
+          "--svd-method", "scipy", "--svd-weighting", "idf", "--svd-neighbors", "2",
+          "--min-track-count", "0",
+          "--processed-dir", str(processed), "--split-path", str(processed / "split.npz"),
+          "--results-csv", str(results_csv)])
+    with results_csv.open("r", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert rows[0]["method"] == "svd_knn"
+    assert json.loads(rows[0]["params"])["neighbors"] == 2
+    assert 0 <= float(rows[0]["frac_short_lists"]) <= 1
+
+
+def test_neighbors_flag_only_goes_with_svd_knn(tmp_path):
+    """A row labeled svd is always plain SVD, and svd_knn always has its neighbors."""
+    processed = _write_processed(tmp_path, _make_matrix())
+    base = ["--size", "10k", "--k", "3", "--rank", "2", "--svd-method", "scipy",
+            "--min-track-count", "0", "--processed-dir", str(processed),
+            "--split-path", str(processed / "split.npz"),
+            "--results-csv", str(tmp_path / "runs.csv")]
+    with pytest.raises(SystemExit):
+        main(["--method", "svd", "--svd-neighbors", "2", *base])
+    with pytest.raises(SystemExit):
+        main(["--method", "svd_knn", *base])
+
+
+def test_every_method_writes_frac_short_lists(tmp_path):
+    """One CSV can hold svd, svd_knn and other methods (the final benchmark does this)."""
+    processed = _write_processed(tmp_path, _make_matrix())
+    out = tmp_path / "mixed.csv"
+    base = ["--size", "10k", "--k", "3", "--min-track-count", "0",
+            "--processed-dir", str(processed), "--split-path", str(processed / "split.npz"),
+            "--results-csv", str(out)]
+    main(["--method", "svd_knn", "--rank", "2", "--svd-method", "scipy", "--svd-neighbors", "2", *base])
+    main(["--method", "popularity", *base])
+    main(["--method", "svd", "--rank", "2", "--svd-method", "scipy", *base])
+    with out.open("r", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["method"] for r in rows] == ["svd_knn", "popularity", "svd"]
+    assert all(r["frac_short_lists"] != "" for r in rows)
