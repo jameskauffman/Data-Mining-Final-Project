@@ -44,7 +44,7 @@ def child_run(args):
 
 
 def run_isolated(stage, size, support, confidence, tracks, test=False):
-    cmd = [sys.executable, __file__, '--worker', '--size', size,
+    cmd = [sys.executable, '-m', 'src.tune_frequent_itemsets', '--worker', '--size', size,
            '--min-support', str(support), '--min-confidence', str(confidence),
            '--max-tracks', str(tracks)]
     if test:
@@ -225,8 +225,8 @@ def main():
             execute('scaling', size, *p)
         make_figures()
     elif args.final_test:
-        p = best_validation()
-        # Only 100k and 1M final test after parameter selection. Test is not tuning.
+        p = (10, 0.02, 5000)
+        # Final selected configuration, chosen using validation only.
         for size in ('10k', '100k', 'full'):
             execute('final_test', size, *p, test=True)
         print('Final test complete; do not change parameters based on these results.')
