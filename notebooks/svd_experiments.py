@@ -35,11 +35,13 @@ WEIGHTINGS = {"none": [], "idf": ["--svd-weighting", "idf"],
               "idf+rescale": ["--svd-weighting", "idf", "--svd-rescale"]}
 
 
-def run(size, rank, weighting, method, split, out_csv):
+def run(size, rank, weighting, method, split, out_csv, ncv=None):
     """One run of the shared runner in a new process, with memory measured."""
     cmd = [sys.executable, "-m", "src.run_experiment", "--method", "svd", "--size", size,
            "--rank", str(rank), "--svd-method", method, "--split-path", split,
            "--results-csv", str(out_csv), "--measure-memory", *WEIGHTINGS[weighting]]
+    if ncv is not None and method == "scipy":
+        cmd += ["--svd-ncv", str(ncv)]
     print(" ".join(cmd[1:]), flush=True)
     subprocess.run(cmd, check=True)
 
@@ -47,21 +49,21 @@ def run(size, rank, weighting, method, split, out_csv):
 def tune(args):
     for weighting in args.weightings:
         for rank in args.ranks:
-            run(args.size, rank, weighting, "scipy", VAL, RESULTS / "svd_tune.csv")
+            run(args.size, rank, weighting, "scipy", VAL, RESULTS / "svd_tune.csv", args.ncv)
 
 
 def scale(args):
     # Accuracy is the same every repeat; the repeats are only there to take the median time.
     for size in args.sizes:
         for _ in range(args.repeats):
-            run(size, args.rank, args.weighting, "scipy", TEST, RESULTS / "svd_scale.csv")
+            run(size, args.rank, args.weighting, "scipy", TEST, RESULTS / "svd_scale.csv", args.ncv)
 
 
 def power(args):
     # Validation split, since this is about time and memory, not the final accuracy.
     for size in args.sizes:
         for method in ("power", "scipy"):
-            run(size, args.rank, args.weighting, method, VAL, RESULTS / "svd_power.csv")
+            run(size, args.rank, args.weighting, method, VAL, RESULTS / "svd_power.csv", args.ncv)
 
 
 def load(name):
@@ -126,7 +128,7 @@ def plot(args):
     plt.yscale("log")
     plt.xlabel("playlists")
     plt.ylabel("fit time (s, log scale)")
-    plt.title("Power method vs scipy svds")
+    plt.title("Power method vs scipy eigsh (ARPACK), k = 256")
     plt.legend()
     plt.grid(alpha=0.3)
     plt.tight_layout()
@@ -145,6 +147,7 @@ def main():
     p.add_argument("--size", default="100k", choices=["10k", "100k", "full"])
     p.add_argument("--ranks", type=int, nargs="+", default=[16, 32, 64, 128, 256])
     p.add_argument("--weightings", nargs="+", default=list(WEIGHTINGS), choices=list(WEIGHTINGS))
+    p.add_argument("--ncv", type=int, default=None, help="ARPACK working vectors (memory)")
     p.set_defaults(fn=tune)
 
     for name, fn, sizes in [("scale", scale, ["10k", "100k", "full"]),
@@ -154,6 +157,7 @@ def main():
         p.add_argument("--weighting", default="none", choices=list(WEIGHTINGS))
         p.add_argument("--sizes", nargs="+", default=sizes, choices=["10k", "100k", "full"])
         p.add_argument("--repeats", type=int, default=3)
+        p.add_argument("--ncv", type=int, default=None, help="ARPACK working vectors (memory)")
         p.set_defaults(fn=fn)
 
     sub.add_parser("plot").set_defaults(fn=plot)

@@ -8,8 +8,9 @@ To recommend songs for a playlist q, project it onto the top k directions and ba
 scores = q V_k V_k^T. Songs that fit the playlist's themes get high scores.
 
 V_k comes from the power method (M4D 7.4): repeat u = A^T (A u) to find the top right
-singular vector, factor it out, then repeat for the next one. scipy's svds does the same
-job much faster, so method="scipy" is there to check our answer and to compare speed.
+singular vector, factor it out, then repeat for the next one. method="scipy" finds the same
+eigenvectors of A^T A with scipy's eigsh (ARPACK), which is much faster, so it checks our
+answer and is what the big runs use.
 
 weighting="idf" scales each song's column by log(N / number of playlists with it) before
 the SVD, so huge hits don't take over the first themes. rescale=True divides the scores
@@ -18,7 +19,7 @@ back by the same weights, so the ranking isn't pushed toward rare songs on purpo
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.sparse.linalg import svds
+from scipy.sparse.linalg import LinearOperator, eigsh
 
 from .metrics import PAD
 from .split import SEED
@@ -45,6 +46,31 @@ def power_method_svd(A, k, q=100, seed=SEED):
         V[j] = u
         s[j] = np.linalg.norm(A @ u)  # sigma_j = ||A v_j||
     return s, V
+
+
+def scipy_svd(A, k, seed=SEED, ncv=None):
+    """Top k singular values and right singular vectors of A, using scipy's eigsh.
+
+    Same fact as the power method: the right singular vectors of A are the eigenvectors of
+    A^T A, and we only ever multiply by A and A^T. ARPACK just converges much faster.
+    We don't call scipy's svds because after this step it also builds A V (1M x k) and runs
+    a dense SVD on it, which runs out of memory at 1M and isn't needed to recommend.
+    ncv is how many vectors ARPACK keeps while it works (scipy's default is 2k + 1). Fewer
+    means less memory but more steps; the answer it converges to is the same.
+    Returns s (k,) and V (k, d), largest first, like power_method_svd.
+    """
+    d = A.shape[1]
+    AtA = LinearOperator((d, d), matvec=lambda u: A.T @ (A @ u), dtype=np.float64)
+    v0 = np.random.default_rng(seed).standard_normal(d)
+    eigvals, eigvecs = eigsh(AtA, k=k, v0=v0, ncv=ncv)
+    # eigsh returns them smallest first. Flipping is a view, not a copy (1.2 GB at k=256, 1M).
+    if np.all(np.diff(eigvals) >= 0):
+        eigvals, V = eigvals[::-1], eigvecs[:, ::-1].T
+    else:
+        order = np.argsort(eigvals)[::-1]
+        eigvals, V = eigvals[order], eigvecs[:, order].T
+    # sigma_j^2 is the j-th eigenvalue of A^T A
+    return np.sqrt(np.maximum(eigvals, 0)), V
 
 
 def idf_weights(A):
@@ -76,7 +102,7 @@ class TruncatedSVDRecommender:
     name = "svd"
 
     def __init__(self, rank=64, method="power", n_iter=100, weighting="none",
-                 rescale=False, seed=SEED):
+                 rescale=False, ncv=None, seed=SEED):
         if method not in ("power", "scipy"):
             raise ValueError(f"method must be 'power' or 'scipy', got {method}")
         if weighting not in ("none", "idf"):
@@ -86,27 +112,32 @@ class TruncatedSVDRecommender:
         self.n_iter = n_iter
         self.weighting = weighting
         self.rescale = rescale
+        self.ncv = ncv
         self.seed = seed
 
     def fit(self, X_train):
         # Songs that no training playlist has (or that the rare-track filter removed)
         # can never get a score, so only keep the columns that are actually used.
-        counts = np.asarray(X_train.sum(axis=0)).ravel()
+        counts = np.bincount(X_train.indices, minlength=X_train.shape[1])
         self.cols = np.flatnonzero(counts)
-        A = X_train[:, self.cols].astype(np.float64)
+        # Renumber the kept columns 0, 1, 2, ... while making the float64 copy. Same matrix
+        # as X_train[:, self.cols].astype(np.float64), but one copy instead of two, which
+        # is what lets the 1M run fit in memory.
+        new_col = np.full(X_train.shape[1], -1, dtype=np.int32)
+        new_col[self.cols] = np.arange(len(self.cols), dtype=np.int32)
+        A = sp.csr_matrix((X_train.data.astype(np.float64), new_col[X_train.indices],
+                           X_train.indptr.copy()), shape=(X_train.shape[0], len(self.cols)))
 
         # Same weights go on the queries in recommend, so both live in the same space.
         self.weights = np.ones(len(self.cols))
         if self.weighting == "idf":
             self.weights = idf_weights(A)
-            A = (A @ sp.diags(self.weights)).tocsr()
+            A.data *= self.weights[A.indices]  # scale column j by its weight, in place
 
         if self.method == "power":
             s, V = power_method_svd(A, self.rank, q=self.n_iter, seed=self.seed)
         else:
-            _, s, V = svds(A, k=self.rank, random_state=self.seed)
-            order = np.argsort(s)[::-1]  # svds returns them smallest first
-            s, V = s[order], V[order]
+            s, V = scipy_svd(A, self.rank, seed=self.seed, ncv=self.ncv)
         self.singular_values = s
         self.V = V  # (rank, number of kept songs), this is V_k^T
 

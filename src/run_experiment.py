@@ -132,6 +132,8 @@ def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Pa
     split = load_split(split_path)
     check_split_fits(split, X.shape[0])
     X_train = build_train(X, split)
+    n_rows, n_tracks = X.shape
+    del X  # build_train made a copy; at 1M the original is another ~500 MB
     assert_no_leakage(X_train, split)
     X_train, kept = filter_rare_tracks(X_train, min_track_count)
     queries = build_queries(X_train, split)
@@ -162,8 +164,8 @@ def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Pa
         "k": k,
         "seed": seed,
         "min_track_count": min_track_count,
-        "n_rows": X.shape[0],
-        "n_tracks": X.shape[1],
+        "n_rows": n_rows,
+        "n_tracks": n_tracks,
         "n_tracks_kept": int(kept.sum()),
         "n_test": len(split.test_rows),
         "n_empty_queries": int(np.sum(np.diff(queries.indptr) == 0)),
@@ -199,6 +201,9 @@ def main(argv=None):
     svd.add_argument("--svd-weighting", choices=["none", "idf"], default="none")
     svd.add_argument("--svd-rescale", action="store_true",
                      help="divide idf-weighted scores back by the weights before ranking")
+    svd.add_argument("--svd-ncv", type=int, default=None,
+                     help="ARPACK working vectors for --svd-method scipy (default 2k+1); "
+                          "lower saves memory at 1M")
     parser.add_argument("--measure-memory", action="store_true",
                         help="add a peak_mem_mb column (memory added during fit + recommend)")
     args = parser.parse_args(argv)
@@ -211,6 +216,8 @@ def main(argv=None):
         params = {"rank": args.rank, "method": args.svd_method}
         if args.svd_weighting != "none":  # keep old param strings the same for old runs
             params.update(weighting=args.svd_weighting, rescale=args.svd_rescale)
+        if args.svd_ncv is not None:
+            params["ncv"] = args.svd_ncv
 
     row = run_once(
         method=args.method,
