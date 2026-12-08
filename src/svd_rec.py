@@ -15,6 +15,11 @@ answer and is what the big runs use.
 weighting="idf" scales each song's column by log(N / number of playlists with it) before
 the SVD, so huge hits don't take over the first themes. rescale=True divides the scores
 back by the same weights, so the ranking isn't pushed toward rare songs on purpose.
+
+neighbors=m switches to the kNN variant (Jeff's idea). Every training playlist a becomes the
+k numbers a V_k^T (its row of U_k S_k). A query is embedded the same way, its m most similar
+training playlists by cosine are found by brute force, and each of their songs gets a vote
+equal to that playlist's similarity (negatives count as 0), like the MinHash method's voting.
 """
 
 import numpy as np
@@ -96,13 +101,41 @@ def top_k(scores, k):
     return cand[np.argsort(-scores[cand], kind="stable")][:k]
 
 
+def unit_rows(E):
+    """Scale every row of E to length 1, in place, so a dot product is the cosine.
+
+    A row of all zeros (an empty playlist) stays all zeros, so it is similar to nothing.
+    """
+    lengths = np.linalg.norm(E, axis=1)
+    lengths[lengths == 0] = 1
+    E /= lengths[:, None].astype(E.dtype)
+    return E
+
+
+def vote(X, nbrs, sims, query_tracks, k):
+    """Top k songs from the neighbor playlists nbrs (rows of X), best first.
+
+    Each neighbor gives every one of its songs a vote equal to its similarity, with
+    negative similarities counted as 0. Songs already in the query and songs with no
+    positive votes are dropped. Ties go to the lower song index.
+    """
+    sub = X[nbrs]
+    votes = np.repeat(np.maximum(sims, 0), np.diff(sub.indptr))
+    tracks, which = np.unique(sub.indices, return_inverse=True)
+    scores = np.bincount(which, weights=votes, minlength=len(tracks))
+    keep = ~np.isin(tracks, query_tracks) & (scores > 0)
+    tracks, scores = tracks[keep], scores[keep]
+    return tracks[np.lexsort((tracks, -scores))[:k]]
+
+
 class TruncatedSVDRecommender:
-    """Recommend songs from the rank-k reconstruction q V_k V_k^T."""
+    """Recommend songs from the rank-k reconstruction q V_k V_k^T, or, with neighbors=m,
+    by votes from the m training playlists closest to q in the k-dim SVD space."""
 
     name = "svd"
 
     def __init__(self, rank=64, method="power", n_iter=100, weighting="none",
-                 rescale=False, ncv=None, dtype="float64", seed=SEED):
+                 rescale=False, ncv=None, dtype="float64", neighbors=None, seed=SEED):
         if method not in ("power", "scipy"):
             raise ValueError(f"method must be 'power' or 'scipy', got {method}")
         if weighting not in ("none", "idf"):
@@ -116,6 +149,9 @@ class TruncatedSVDRecommender:
         if dtype not in ("float32", "float64"):
             raise ValueError(f"dtype must be 'float32' or 'float64', got {dtype}")
         self.dtype = dtype
+        if neighbors is not None and neighbors < 1:
+            raise ValueError(f"neighbors must be at least 1, got {neighbors}")
+        self.neighbors = neighbors  # None means plain SVD
         self.seed = seed
 
     def fit(self, X_train):
@@ -144,7 +180,34 @@ class TruncatedSVDRecommender:
         self.singular_values = s
         self.V = V  # (rank, number of kept songs), this is V_k^T
 
+        if self.neighbors is not None:
+            # Every training playlist as k numbers: a V_k^T, which is its row of U_k S_k.
+            # (playlists x k), so 1 GB at 1M with k = 256 in float32.
+            self.E = unit_rows(A @ V.T)
+            self.X_train = X_train  # the 0/1 rows the neighbors vote with
+
+    def embed(self, Q):
+        """The queries (already cut to self.cols) as unit-length rows of q V_k^T."""
+        Qw = (Q @ sp.diags(self.weights)).astype(self.V.dtype)  # same weights as the fit
+        return unit_rows(Qw @ self.V.T)
+
+    def recommend_knn(self, query_rows, k=500):
+        Q = query_rows[:, self.cols].tocsr()
+        recs = np.full((Q.shape[0], k), PAD, dtype=np.int64)
+        # Similarities are (batch x training playlists), so again about 20M numbers at once.
+        batch = max(1, min(100, 20_000_000 // self.E.shape[0]))
+        for start in range(0, Q.shape[0], batch):
+            sims = self.embed(Q[start:start + batch]) @ self.E.T  # cosine to every playlist
+            for i in range(sims.shape[0]):
+                q = query_rows[start + i]
+                nbrs = top_k(sims[i], self.neighbors)  # brute force: look at every playlist
+                top = vote(self.X_train, nbrs, sims[i, nbrs], q.indices, k)
+                recs[start + i, :len(top)] = top
+        return recs
+
     def recommend(self, query_rows, k=500):
+        if self.neighbors is not None:
+            return self.recommend_knn(query_rows, k)
         Q = query_rows[:, self.cols].tocsr()
         recs = np.full((Q.shape[0], k), PAD, dtype=np.int64)
         # The dense score matrix is (batch x songs), so keep it at about 20M numbers

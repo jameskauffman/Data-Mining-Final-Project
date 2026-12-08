@@ -36,7 +36,9 @@ from .split import (
 )
 from .svd_rec import TruncatedSVDRecommender
 
-METHODS = ("popularity", "random", "minhash_lsh", "exact_knn", "frequent_itemsets", "svd")
+# svd_knn is the SVD class with neighbors set, named apart so its rows never mix with plain svd.
+METHODS = ("popularity", "random", "minhash_lsh", "exact_knn", "frequent_itemsets", "svd",
+           "svd_knn")
 
 
 @dataclass
@@ -113,7 +115,7 @@ def build_method(method: str, params: dict, seed=SEED):
         return ExactJaccardKNNRecommender(**params)
     if method == "frequent_itemsets":
         return FrequentItemsetsRecommender(**params)
-    if method == "svd":
+    if method in ("svd", "svd_knn"):
         return TruncatedSVDRecommender(seed=seed, **params)
     raise ValueError(f"unknown method: {method}")
 
@@ -163,6 +165,11 @@ def _widen_csv_header(csv_path: Path, fieldnames: list):
         writer.writeheader()
         writer.writerows(old_rows)
     os.replace(tmp_path, csv_path)
+
+
+def frac_short_lists(recs, pad=-1):
+    """Share of queries that got fewer than k real songs (their row ends in padding)."""
+    return float((recs == pad).any(axis=1).mean())
 
 
 def peak_rss_added_mb(fn, every_s=0.01):
@@ -262,6 +269,7 @@ def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Pa
         "fit_time_s": fit_time_s,
         "mean_query_time_s": total_query_s / len(prep.split.test_rows),
         **metric_row,
+        "frac_short_lists": frac_short_lists(recs),  # every method, so mixed CSVs line up
         "index_size_mb": index_size_val,
         "machine": machine,
         "extra": extra,
@@ -312,6 +320,8 @@ def main(argv=None):
     svd.add_argument("--svd-ncv", type=int, default=None,
                      help="ARPACK working vectors for --svd-method scipy (default 2k+1); "
                           "lower saves memory at 1M")
+    svd.add_argument("--svd-neighbors", type=int, default=None,
+                     help="svd_knn only: vote from this many nearest training playlists")
     parser.add_argument("--measure-memory", action="store_true",
                         help="add a peak_mem_mb column (memory added during fit + recommend)")
     args = parser.parse_args(argv)
@@ -326,7 +336,9 @@ def main(argv=None):
         params = {"n_neighbors": args.n_neighbors}
         if args.weight_power != 1.0:
             params["weight_power"] = args.weight_power
-    elif args.method == "svd":
+    elif args.method in ("svd", "svd_knn"):
+        if (args.method == "svd_knn") != (args.svd_neighbors is not None):
+            parser.error("--svd-neighbors goes with --method svd_knn, and svd_knn needs it")
         params = {"rank": args.rank, "method": args.svd_method}
         if args.svd_weighting != "none":  # keep old param strings the same for old runs
             params.update(weighting=args.svd_weighting, rescale=args.svd_rescale)
@@ -334,6 +346,8 @@ def main(argv=None):
             params["ncv"] = args.svd_ncv
         if args.svd_dtype != "float64":
             params["dtype"] = args.svd_dtype
+        if args.svd_neighbors is not None:
+            params["neighbors"] = args.svd_neighbors
 
     row = run_once(
         method=args.method,

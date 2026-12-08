@@ -33,7 +33,8 @@ KNN_BEST_JSON = RESULTS / "exact_knn_best.json"
 SIZES = ["10k", "100k", "full"]
 REPEATS = 3
 # Same order every repeat (plan: "same order of methods every repeat").
-METHOD_ORDER = ["random", "popularity", "minhash_lsh", "exact_knn", "frequent_itemsets", "svd"]
+METHOD_ORDER = ["random", "popularity", "minhash_lsh", "exact_knn", "frequent_itemsets", "svd",
+                "svd_knn"]
 
 
 def minhash_flags(path=BEST_JSON):
@@ -75,11 +76,14 @@ def final_configs(methods=None):
         # TODO(Mueez): confirm the final settings. The runner has no flags for min_support,
         # min_confidence or max_tracks yet, so this runs the class defaults (20, 0.05, 2000).
         "frequent_itemsets": [],
-        # TODO(Lochlan): confirm. These are the settings from docs/svd_status.md (idf, k = 256,
-        # ncv 320, scipy eigsh). Recall is the same in float32; add "--svd-dtype float32" below
-        # if 1M does not fit in memory on this machine.
+        # Lochlan's final SVD, picked on validation (docs/svd_results.md): idf, k = 256,
+        # scipy eigsh, ncv 320. float32 gives the same recall as float64 and half the memory.
         "svd": ["--rank", "256", "--svd-method", "scipy", "--svd-weighting", "idf",
-                "--svd-ncv", "320"],
+                "--svd-ncv", "320", "--svd-dtype", "float32"],
+        # Side result: kNN in SVD space (k = 64, 200 nearest playlists by cosine), picked on
+        # validation. Its own entry so its time and memory come from this same benchmark.
+        "svd_knn": ["--rank", "64", "--svd-method", "scipy", "--svd-weighting", "idf",
+                    "--svd-dtype", "float32", "--svd-neighbors", "200"],
     }
     if methods is not None:
         configs = {m: f for m, f in configs.items() if m in methods}
