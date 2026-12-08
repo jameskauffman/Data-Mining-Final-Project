@@ -206,12 +206,13 @@ def find_candidates_fast(query_sig, tables, rows):
 class MinHashLSHRecommender:
     """Recommend tracks by weighted votes from LSH neighbor playlists.
 
-    Knobs (plan.md section 6A): n_hashes, bands, rows, max_candidates.
+    Knobs (plan.md section 6A): n_hashes, bands, rows, max_candidates, weight_power.
     """
 
     name = "minhash_lsh"
 
-    def __init__(self, n_hashes=128, bands=32, rows=4, max_candidates=1000, seed=SEED):
+    def __init__(self, n_hashes=128, bands=32, rows=4, max_candidates=1000, seed=SEED,
+                 weight_power=1.0):
         if bands * rows > n_hashes:
             raise ValueError("bands * rows must be at most n_hashes")
         self.n_hashes = n_hashes
@@ -219,6 +220,7 @@ class MinHashLSHRecommender:
         self.rows = rows
         self.max_candidates = max_candidates
         self.seed = seed
+        self.weight_power = weight_power
 
     def fit(self, X_train):
         """Compute signatures for every training playlist and fill the band tables."""
@@ -226,6 +228,7 @@ class MinHashLSHRecommender:
         self.a, self.b = make_hash_params(self.n_hashes, self.seed)
         self.signatures = self._signatures(X_train)
         nonempty = np.flatnonzero(np.diff(X_train.indptr) > 0)
+        self.indexed_rows = nonempty
         self.tables = self._build_tables(nonempty)
 
     # The next three methods are the only steps MinHashLSHFastRecommender replaces.
@@ -241,13 +244,16 @@ class MinHashLSHRecommender:
     def neighbors(self, query_tracks):
         """Neighbor rows and their estimated Jaccard with the query.
 
-        If there are more than max_candidates bucket-mates, keep the ones with the
-        highest estimate (ties go to the lower row index).
+        If max_candidates is a positive int and there are more bucket-mates than it,
+        keep the ones with the highest estimate (ties go to the lower row index).
+        max_candidates=None or 0 keeps every bucket-mate.
         """
         query_sig = set_signature(query_tracks, self.a, self.b)
         cands = self._find_candidates(query_sig)
         est = estimate_jaccard(self.signatures[cands], query_sig)
-        if len(cands) > self.max_candidates:
+        # Store raw count before capping so recommend() can include it in extra_stats.
+        self._raw_candidate_count = len(cands)
+        if self.max_candidates and len(cands) > self.max_candidates:
             keep = np.lexsort((cands, -est))[:self.max_candidates]
             cands, est = cands[keep], est[keep]
         return cands, est
@@ -255,26 +261,38 @@ class MinHashLSHRecommender:
     def recommend(self, query_rows, k=500):
         """Top k tracks per query row, best first, padded with -1 (plan.md section 4).
 
-        Ties in score go to the lower track index. Scores are sums of multiples of
-        1 / n_hashes, which floating point adds exactly, so the order is the same
-        no matter what order the votes are added in.
+        Ties in score go to the lower track index. With weight_power 1 (or 2), scores
+        are sums of multiples of 1 / n_hashes (or 1 / n_hashes**2), which floating
+        point adds exactly when n_hashes is a power of two, so the order does not
+        depend on the order the votes are added in. A fractional weight_power loses
+        that guarantee, but the order is still deterministic run to run.
+
+        After returning, self.extra_stats holds mean_candidates, median_candidates
+        (pre-cap bucket-mate count), and frac_no_candidates across all queries.
         """
         n_queries = query_rows.shape[0]
         recs = np.full((n_queries, k), PAD, dtype=np.int64)
+        raw_counts = np.empty(n_queries, dtype=np.int64)
         for i in range(n_queries):
             query_tracks = query_rows.indices[query_rows.indptr[i]:query_rows.indptr[i + 1]]
             nbrs, weights = self.neighbors(query_tracks)
+            raw_counts[i] = self._raw_candidate_count
             if len(nbrs) == 0:
                 continue
             # Every track in every neighbor gets that neighbor's weight as a vote.
             sub = self.X_train[nbrs]
-            votes = np.repeat(weights, np.diff(sub.indptr))
+            votes = np.repeat(weights ** self.weight_power, np.diff(sub.indptr))
             tracks, which = np.unique(sub.indices, return_inverse=True)
             scores = np.bincount(which, weights=votes)
             keep = ~np.isin(tracks, query_tracks) & (scores > 0)
             tracks, scores = tracks[keep], scores[keep]
             order = np.lexsort((tracks, -scores))[:k]
             recs[i, :len(order)] = tracks[order]
+        self.extra_stats = {
+            "frac_no_candidates": float((raw_counts == 0).mean()),
+            "mean_candidates": float(raw_counts.mean()),
+            "median_candidates": float(np.median(raw_counts)),
+        }
         return recs
 
     def index_size_mb(self):
@@ -301,6 +319,17 @@ class MinHashLSHFastRecommender(MinHashLSHRecommender):
 
     def _find_candidates(self, query_sig):
         return find_candidates_fast(query_sig, self.tables, self.rows)
+
+    def set_banding(self, bands, rows):
+        """Rebuild only the bucket tables for a new (bands, rows) without re-signing.
+
+        Requires fit() to have been called first. Raises if bands * rows > n_hashes.
+        """
+        if bands * rows > self.n_hashes:
+            raise ValueError("bands * rows must be at most n_hashes")
+        self.bands = bands
+        self.rows = rows
+        self.tables = self._build_tables(self.indexed_rows)
 
     def index_size_mb(self):
         """Size of the signatures plus all bucket arrays, in MB."""

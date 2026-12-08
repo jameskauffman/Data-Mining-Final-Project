@@ -12,8 +12,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
+import platform
 import threading
 import time
+import tracemalloc
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,6 +36,45 @@ from .split import (
 from .svd_rec import TruncatedSVDRecommender
 
 METHODS = ("popularity", "random", "minhash_lsh", "frequent_itemsets", "svd")
+
+
+@dataclass
+class PreparedRun:
+    """Everything needed to fit and evaluate one experiment (no raw matrix)."""
+    X_train: object
+    queries: object
+    split: object
+    kept: object
+    n_rows: int
+    n_tracks: int
+
+
+def prepare_run(size: str, split_path, processed_dir: Path,
+                min_track_count: int = MIN_TRACK_COUNT) -> PreparedRun:
+    """Load data, build training matrix and query rows, return a PreparedRun.
+
+    Follows the pipeline in plan.md section 4: load, check_split_fits, build_train,
+    del X, assert_no_leakage, filter_rare_tracks, build_queries.
+    """
+    X = sp.load_npz(matrix_path_for_size(processed_dir, size)).tocsr()
+    split = load_split(split_path)
+    check_split_fits(split, X.shape[0])
+    n_rows, n_tracks = X.shape
+    X_train = build_train(X, split)
+    del X
+    assert_no_leakage(X_train, split)
+    X_train, kept = filter_rare_tracks(X_train, min_track_count)
+    queries = build_queries(X_train, split)
+    return PreparedRun(
+        X_train=X_train, queries=queries, split=split, kept=kept,
+        n_rows=n_rows, n_tracks=n_tracks,
+    )
+
+
+def score_recommendations(recs, prep: PreparedRun, k: int, seed=SEED) -> dict:
+    """Validate recs and return the metric dict from summarize."""
+    assert_valid_recommendations(recs, prep.queries, k=k)
+    return summarize(recs, prep.split.hidden, seed=seed)
 
 
 def matrix_path_for_size(processed_dir: Path, size: str) -> Path:
@@ -75,8 +118,13 @@ def build_method(method: str, params: dict, seed=SEED):
 def append_result_row(csv_path: Path, row: dict):
     """Append one result row to a CSV, creating it (with a header) if needed.
 
-    Raises if the file already has different columns, since appending anyway would
-    put values under the wrong headings.
+    If the row has new columns the file lacks (for example index_size_mb, added after
+    older results were written), the file is rewritten once with those columns added
+    at the end and left blank for the old rows. Values are always written by column
+    name, so nothing lands under the wrong heading.
+
+    Raises if the row is missing a column the file already has, since a blank there
+    usually means the run was started with the wrong flags (e.g. no --measure-memory).
     """
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = list(row.keys())
@@ -84,13 +132,34 @@ def append_result_row(csv_path: Path, row: dict):
         with csv_path.open("r", newline="", encoding="utf-8") as f:
             existing = next(csv.reader(f), None)
         if existing is not None and existing != fieldnames:
-            raise ValueError(f"{csv_path} has different columns; write to a new results file")
+            missing = [c for c in existing if c not in row]
+            if missing:
+                raise ValueError(f"{csv_path} has columns this row lacks: {missing}; "
+                                 "write to a new results file")
+            fieldnames = existing + [c for c in fieldnames if c not in existing]
+            _widen_csv_header(csv_path, fieldnames)
     write_header = not csv_path.exists() or csv_path.stat().st_size == 0
     with csv_path.open("a", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         if write_header:
             writer.writeheader()
         writer.writerow(row)
+
+
+def _widen_csv_header(csv_path: Path, fieldnames: list):
+    """Rewrite a results CSV with more columns; old rows get blanks in the new ones.
+
+    Writes to a temporary file first and then swaps it in, so a crash midway cannot
+    leave a half-written results file.
+    """
+    with csv_path.open("r", newline="", encoding="utf-8") as f:
+        old_rows = list(csv.DictReader(f))
+    tmp_path = csv_path.with_name(csv_path.name + ".tmp")
+    with tmp_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, restval="")
+        writer.writeheader()
+        writer.writerows(old_rows)
+    os.replace(tmp_path, csv_path)
 
 
 def peak_rss_added_mb(fn, every_s=0.01):
@@ -122,38 +191,56 @@ def peak_rss_added_mb(fn, every_s=0.01):
 
 
 def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Path,
-             seed=SEED, min_track_count=MIN_TRACK_COUNT, params=None, measure_memory=False):
+             seed=SEED, min_track_count=MIN_TRACK_COUNT, params=None,
+             measure_memory=False, save_recs=None, trace_malloc=False):
     """Run fit/recommend/eval once and return the result row.
 
-    measure_memory=True adds a peak_mem_mb column: memory added during fit + recommend.
+    measure_memory=True adds peak_mem_mb (RSS added during fit + recommend).
+    save_recs=path saves the (n_queries, k) int32 array as a .npy file.
+    trace_malloc=True adds tracemalloc_peak_mb; do not use for timed runs.
+    Every row includes index_size_mb, machine, and extra columns.
     """
     params = params or {}
-    X = sp.load_npz(matrix_path_for_size(processed_dir, size)).tocsr()
-    split = load_split(split_path)
-    check_split_fits(split, X.shape[0])
-    X_train = build_train(X, split)
-    n_rows, n_tracks = X.shape
-    del X  # build_train made a copy; at 1M the original is another ~500 MB
-    assert_no_leakage(X_train, split)
-    X_train, kept = filter_rare_tracks(X_train, min_track_count)
-    queries = build_queries(X_train, split)
-
+    prep = prepare_run(size, split_path, processed_dir, min_track_count)
     recommender = build_method(method, params, seed=seed)
 
     def fit_and_recommend():
         t0 = time.perf_counter()
-        recommender.fit(X_train)
+        recommender.fit(prep.X_train)
         t1 = time.perf_counter()
-        recs = recommender.recommend(queries, k=k)
+        recs = recommender.recommend(prep.queries, k=k)
         return recs, t1 - t0, time.perf_counter() - t1
+
+    if trace_malloc:
+        tracemalloc.start()
 
     if measure_memory:
         (recs, fit_time_s, total_query_s), peak_mem_mb = peak_rss_added_mb(fit_and_recommend)
     else:
         recs, fit_time_s, total_query_s = fit_and_recommend()
 
-    assert_valid_recommendations(recs, queries, k=k)
-    metric_row = summarize(recs, split.hidden, seed=seed)
+    if trace_malloc:
+        _, traced_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        tracemalloc_peak_mb = traced_peak / 2**20
+
+    metric_row = score_recommendations(recs, prep, k=k, seed=seed)  # validates recs first
+
+    if save_recs is not None:
+        Path(save_recs).parent.mkdir(parents=True, exist_ok=True)
+        np.save(save_recs, recs.astype(np.int32))
+
+    _index_size_fn = getattr(recommender, "index_size_mb", None)
+    index_size_val = round(_index_size_fn(), 3) if callable(_index_size_fn) else ""
+
+    machine = json.dumps({
+        "cpu_count": os.cpu_count(),
+        "machine": platform.machine(),
+        "os": platform.system(),
+        "ram_gb": round(psutil.virtual_memory().total / 2**30, 1),
+    }, sort_keys=True)
+
+    extra = json.dumps(getattr(recommender, "extra_stats", {}), sort_keys=True)
 
     row = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -164,17 +251,22 @@ def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Pa
         "k": k,
         "seed": seed,
         "min_track_count": min_track_count,
-        "n_rows": n_rows,
-        "n_tracks": n_tracks,
-        "n_tracks_kept": int(kept.sum()),
-        "n_test": len(split.test_rows),
-        "n_empty_queries": int(np.sum(np.diff(queries.indptr) == 0)),
+        "n_rows": prep.n_rows,
+        "n_tracks": prep.n_tracks,
+        "n_tracks_kept": int(prep.kept.sum()),
+        "n_test": len(prep.split.test_rows),
+        "n_empty_queries": int(np.sum(np.diff(prep.queries.indptr) == 0)),
         "fit_time_s": fit_time_s,
-        "mean_query_time_s": total_query_s / len(split.test_rows),
+        "mean_query_time_s": total_query_s / len(prep.split.test_rows),
         **metric_row,
+        "index_size_mb": index_size_val,
+        "machine": machine,
+        "extra": extra,
     }
     if measure_memory:
         row["peak_mem_mb"] = round(peak_mem_mb, 1)
+    if trace_malloc:
+        row["tracemalloc_peak_mb"] = round(tracemalloc_peak_mb, 3)
     return row
 
 
@@ -190,11 +282,18 @@ def main(argv=None):
     parser.add_argument("--split-path", default="data/processed/split.npz",
                         help="use data/processed/split_val.npz while tuning")
     parser.add_argument("--results-csv", default="results/runs.csv")
+    parser.add_argument("--save-recs", metavar="PATH",
+                        help="save (n_queries, k) int32 recommendation array as .npy")
+    parser.add_argument("--trace-malloc", action="store_true",
+                        help="add tracemalloc_peak_mb column; do not use for timed runs")
     lsh = parser.add_argument_group("minhash_lsh options")
     lsh.add_argument("--n-hashes", type=int, default=128)
     lsh.add_argument("--bands", type=int, default=32)
     lsh.add_argument("--rows", type=int, default=4)
-    lsh.add_argument("--max-candidates", type=int, default=1000)
+    lsh.add_argument("--max-candidates", type=int, default=1000,
+                     help="cap candidates per query; 0 means no cap")
+    lsh.add_argument("--weight-power", type=float, default=1.0,
+                     help="sharpen neighbor votes: vote = jaccard ** weight_power")
     svd = parser.add_argument_group("svd options")
     svd.add_argument("--rank", type=int, default=64)
     svd.add_argument("--svd-method", choices=["power", "scipy"], default="power")
@@ -214,6 +313,8 @@ def main(argv=None):
     if args.method == "minhash_lsh":
         params = {"n_hashes": args.n_hashes, "bands": args.bands, "rows": args.rows,
                   "max_candidates": args.max_candidates}
+        if args.weight_power != 1.0:
+            params["weight_power"] = args.weight_power
     elif args.method == "svd":
         params = {"rank": args.rank, "method": args.svd_method}
         if args.svd_weighting != "none":  # keep old param strings the same for old runs
@@ -233,6 +334,8 @@ def main(argv=None):
         min_track_count=args.min_track_count,
         params=params,
         measure_memory=args.measure_memory,
+        save_recs=args.save_recs,
+        trace_malloc=args.trace_malloc,
     )
     append_result_row(Path(args.results_csv), row)
     print(

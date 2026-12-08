@@ -4,6 +4,7 @@ archive (4)/
 # Raw and processed data (plan.md section 3)
 data/
 results/*.parquet
+results/recs/
 
 # Python
 __pycache__/

@@ -221,3 +221,152 @@ def test_fast_recommender_reuses_reference_scoring():
     # T7 must only replace the build steps; scoring is inherited, not copied.
     assert MinHashLSHFastRecommender.recommend is MinHashLSHRecommender.recommend
     assert MinHashLSHFastRecommender.neighbors is MinHashLSHRecommender.neighbors
+
+
+# ---------------------------------------------------------------------------
+# M2 tests
+# ---------------------------------------------------------------------------
+
+def test_weight_power_1_gives_same_recs():
+    X = clustered_playlists()
+    split = make_split(X, n_test=100)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+    base = MinHashLSHFastRecommender(n_hashes=64, bands=32, rows=2, seed=2026)
+    powered = MinHashLSHFastRecommender(n_hashes=64, bands=32, rows=2, seed=2026,
+                                        weight_power=1.0)
+    base.fit(X_train)
+    powered.fit(X_train)
+    assert np.array_equal(base.recommend(queries, k=50), powered.recommend(queries, k=50))
+
+
+def test_weight_power_2_changes_recs():
+    # Squaring the votes favors close neighbors, so the ranking must change somewhere.
+    X = clustered_playlists()
+    split = make_split(X, n_test=100)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+    base = MinHashLSHFastRecommender(n_hashes=64, bands=32, rows=2, seed=2026)
+    powered = MinHashLSHFastRecommender(n_hashes=64, bands=32, rows=2, seed=2026,
+                                        weight_power=2.0)
+    base.fit(X_train)
+    powered.fit(X_train)
+    recs_base = base.recommend(queries, k=50)
+    recs_powered = powered.recommend(queries, k=50)
+    assert_valid_recommendations(recs_powered, queries, k=50)
+    assert not np.array_equal(recs_base, recs_powered)
+
+
+def test_weight_power_scores_are_powered_votes():
+    # Fix the neighbors and their estimates so only the voting is tested.
+    # Track 10 gets one vote of 0.6; track 11 gets two votes of 0.4.
+    # p=1: 0.6 < 0.8, so 11 ranks first.  p=2: 0.36 > 0.32, so 10 ranks first.
+    X_train = csr_from_sets([[10], [11], [11]], n_tracks=20)
+    queries = csr_from_sets([[0]], n_tracks=20)
+    firsts = {}
+    for p in (1.0, 2.0):
+        model = MinHashLSHRecommender(n_hashes=16, bands=16, rows=1, weight_power=p)
+        model.fit(X_train)
+
+        def fixed_neighbors(query_tracks, model=model):
+            model._raw_candidate_count = 3
+            return np.array([0, 1, 2]), np.array([0.6, 0.4, 0.4])
+
+        model.neighbors = fixed_neighbors
+        firsts[p] = model.recommend(queries, k=2)[0].tolist()
+    assert firsts[1.0] == [11, 10]
+    assert firsts[2.0] == [10, 11]
+
+
+def _capped_vs_uncapped(cap):
+    X = clustered_playlists()
+    split = make_split(X, n_test=50)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+    q = queries.indices[queries.indptr[0]:queries.indptr[1]]
+    uncapped = MinHashLSHFastRecommender(n_hashes=128, bands=128, rows=1, seed=2026,
+                                         max_candidates=cap)
+    small = MinHashLSHFastRecommender(n_hashes=128, bands=128, rows=1, seed=2026,
+                                      max_candidates=5)
+    uncapped.fit(X_train)
+    small.fit(X_train)
+    n_all, _ = uncapped.neighbors(q)
+    n_small, _ = small.neighbors(q)
+    return n_all, n_small, uncapped._raw_candidate_count
+
+
+def test_max_candidates_none_keeps_all():
+    n_all, n_small, raw = _capped_vs_uncapped(None)
+    assert len(n_small) == 5 < len(n_all) == raw
+
+
+def test_max_candidates_zero_keeps_all():
+    n_all, n_small, raw = _capped_vs_uncapped(0)
+    assert len(n_small) == 5 < len(n_all) == raw
+
+
+def test_set_banding_matches_fresh_fit():
+    X = clustered_playlists()
+    split = make_split(X, n_test=100)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+
+    # Fresh fit at 64x2.
+    fresh = MinHashLSHFastRecommender(n_hashes=128, bands=64, rows=2, seed=2026)
+    fresh.fit(X_train)
+    recs_fresh = fresh.recommend(queries, k=50)
+
+    # Fit at 128x1 then rebanding to 64x2 must give the same recs.
+    rebanded = MinHashLSHFastRecommender(n_hashes=128, bands=128, rows=1, seed=2026)
+    rebanded.fit(X_train)
+    rebanded.set_banding(64, 2)
+    recs_rebanded = rebanded.recommend(queries, k=50)
+
+    assert np.array_equal(recs_fresh, recs_rebanded)
+
+
+def test_set_banding_raises_if_bands_rows_too_large():
+    X = csr_from_sets([[0, 1, 2]], n_tracks=10)
+    model = MinHashLSHFastRecommender(n_hashes=16, bands=16, rows=1, seed=2026)
+    model.fit(X)
+    with pytest.raises(ValueError):
+        model.set_banding(10, 2)  # 10 * 2 = 20 > 16
+
+
+def test_extra_stats_filled_after_recommend():
+    X = clustered_playlists()
+    split = make_split(X, n_test=50)
+    X_train = build_train(X, split)
+    queries = build_queries(X_train, split)
+    model = MinHashLSHFastRecommender(n_hashes=64, bands=32, rows=2, seed=2026)
+    model.fit(X_train)
+    model.recommend(queries, k=50)
+    stats = model.extra_stats
+    assert "mean_candidates" in stats
+    assert "median_candidates" in stats
+    assert "frac_no_candidates" in stats
+    assert 0.0 <= stats["frac_no_candidates"] <= 1.0
+    assert stats["mean_candidates"] >= 0.0
+    assert stats["median_candidates"] >= 0.0
+
+
+def test_extra_stats_counts_before_cap():
+    # Query 0 overlaps both training rows; query 1 overlaps neither.
+    X_train = csr_from_sets([[0, 1, 2, 3], [0, 1, 2, 4], [5, 6, 7]], n_tracks=30)
+    queries = csr_from_sets([[0, 1, 2], [20, 21, 22]], n_tracks=30)
+    model = MinHashLSHFastRecommender(n_hashes=64, bands=64, rows=1, seed=2026,
+                                      max_candidates=1)
+    model.fit(X_train)
+    model.recommend(queries, k=5)
+    # Rows 0 and 1 share tracks with query 0 (Jaccard 0.75), so with 64 one-row bands
+    # both are bucket-mates; the cap of 1 must not shrink the reported count.
+    assert model.extra_stats == {"frac_no_candidates": 0.5,
+                                 "mean_candidates": 1.0, "median_candidates": 1.0}
+
+
+def test_indexed_rows_stored_at_fit():
+    X = csr_from_sets([[0, 1], [2, 3], []], n_tracks=10)
+    model = MinHashLSHFastRecommender(n_hashes=16, bands=16, rows=1, seed=2026)
+    model.fit(X)
+    # Row 2 is empty; only rows 0 and 1 should be indexed.
+    assert set(model.indexed_rows.tolist()) == {0, 1}
