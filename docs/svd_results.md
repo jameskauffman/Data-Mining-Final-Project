@@ -67,6 +67,9 @@ The full sweep (k = 32 to 256, 50 to 1000 neighbors) is in `results/svd_knn_tune
 short. kNN does when a playlist is empty after the rare-song filter (17 test playlists at 10k),
 since an empty playlist has no neighbors. Raw rows: `results/svd_final_test.csv`.
 
+Index size was not measured for SVD or itemsets, so the report leaves index size out and
+compares memory with peak memory added only.
+
 ## Figures
 
 **Figure 1.** Recall vs k at 100k playlists (validation), for each weighting and for kNN.
@@ -98,6 +101,30 @@ the real 10k 0/1 training matrix (M4D 7.2, L11 elbow method). There's no clear e
 real data, so k was picked by validation recall.
 
 ![Elbow plot, real data](../figures/svd_elbow.png)
+
+**Report version of figure 1** (`figures/svd_recall_vs_k_simple.png`, Figure 3 in the final
+report). Same data as figure 1, simplified: no idf + rescale line, distinct colors, and a star
+on the final config (idf, k = 256). Made by `python -m notebooks.svd_recall_vs_k_simple`.
+
+![Recall vs k, report version](../figures/svd_recall_vs_k_simple.png)
+
+**Popularity of recovered songs, all three methods** (`figures/ethics_popularity_full.png`,
+Figure 6 in the final report). Share of hidden songs each method gets back, by how many
+training playlists have the song, for MinHash, itemsets, and SVD at 1M playlists on the test
+split. Accuracy only. 3.6% of hidden songs are below the 5-playlist filter, so no method can
+get them, and they are left out of the bars.
+
+| popularity | 5–99 | 100–999 | 1,000–9,999 | 10,000+ |
+|---|---|---|---|---|
+| MinHash/LSH | 0.250 | 0.383 | 0.683 | 0.878 |
+| Frequent itemsets | 0.000 | 0.000 | 0.566 | 0.914 |
+| Truncated SVD | 0.037 | 0.347 | 0.753 | 0.864 |
+
+The MinHash and itemsets recommendations were regenerated with the final benchmark configs,
+and their recall matches the benchmark (0.5561 and 0.3761). Made by
+`python -m notebooks.ethics_popularity`.
+
+![Recovered share by popularity](../figures/ethics_popularity_full.png)
 
 Cost figures (fit time, query time, and memory vs data size) will come from the final
 benchmark, next to the other methods.

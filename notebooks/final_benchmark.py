@@ -1,6 +1,7 @@
 """One timing run for every method on one machine (docs/minhash_plan.md, task M5).
 
-Run from the repo root, on James's laptop only (so every time and memory number is comparable):
+Run from the repo root, on one machine only (so every time and memory number is comparable).
+The final run was on Mueez's Apple M5 Mac (10 cores, 16 GB RAM):
 
     python -m notebooks.final_benchmark run        # about 1.5 to 2 hours, start it in the background
     python -m notebooks.final_benchmark summary
