@@ -3,8 +3,11 @@
 import numpy as np
 import scipy.sparse as sp
 
-from notebooks.svd_experiments import (FINAL, final_command, frac_low_overlap, knn_rows,
-                                       paired_recall_diff, plot_recall_vs_k)
+from notebooks.svd_experiments import (FINAL, POP_LABELS, final_command, frac_low_overlap,
+                                       knn_rows, length_bins, paired_recall_diff,
+                                       plot_knn_gain, plot_popularity, plot_recall_by_length,
+                                       plot_recall_vs_k, popularity_shares, recall_by_group,
+                                       recs_path)
 from src.run_experiment import prepare_run
 from src.split import make_split, save_split
 
@@ -116,3 +119,51 @@ def test_plot_recall_vs_k_draws_every_variant(tmp_path):
     assert path.exists() and path.stat().st_size > 0
     # no kNN at this size is fine too
     assert plot_recall_vs_k(tune.assign(size="full"), knn, "full", tmp_path / "f2.png").exists()
+
+
+def test_final_command_can_save_recs():
+    cmd = final_command("svd", "full", save_recs=recs_path("svd", "full"))
+    assert cmd[cmd.index("--save-recs") + 1].endswith("recs/svd_full_test.npy")
+    assert "--save-recs" not in final_command("svd", "full")
+
+
+def test_length_bins_split_into_equal_groups():
+    lengths = np.arange(10, 110)  # 100 playlists of length 10..109
+    groups, order = length_bins(lengths)
+    assert len(order) == 4
+    assert all((groups == g).sum() == 25 for g in order)
+    assert order[0].startswith("10-") and groups[0] == order[0] and groups[-1] == order[-1]
+
+
+def test_recall_by_group_averages_within_each_group():
+    hidden = [np.array([1, 2]), np.array([3, 4]), np.array([5, 6])]
+    recs = np.array([[1, 2], [3, 9], [7, 8]])  # recall 1, 0.5, 0
+    t = recall_by_group(recs, hidden, np.array(["a", "a", "b"]), ["a", "b"])
+    assert t["recall_mean"].tolist() == [0.75, 0.0]
+    assert t["n"].tolist() == [2, 1]
+
+
+def test_popularity_shares_buckets_by_tens_and_skips_padding():
+    counts = np.array([0, 5, 50, 500, 5_000, 50_000])
+    sh = popularity_shares(np.array([0, 1, 2, 3, 4, 5, -1, -1]), counts)
+    assert np.allclose(sh, [2 / 6, 1 / 6, 1 / 6, 1 / 6, 1 / 6])
+    assert len(sh) == len(POP_LABELS) and np.isclose(sh.sum(), 1)
+
+
+def test_extra_figures_draw(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import pandas as pd
+
+    t = pd.DataFrame({"group": ["10-20 songs", "21-50 songs"], "n": [5, 5],
+                      "recall_mean": [0.4, 0.5], "recall_ci_low": [0.3, 0.4],
+                      "recall_ci_high": [0.5, 0.6]})
+    assert plot_recall_by_length({"SVD, idf, k = 256": t, "SVD + kNN, k = 64": t},
+                                 tmp_path / "a.png").exists()
+    sh = np.full(len(POP_LABELS), 0.2)
+    assert plot_popularity({"held-out songs (truth)": sh, "SVD, idf, k = 256": sh,
+                            "SVD + kNN, k = 64": sh}, tmp_path / "b.png").exists()
+    knn = pd.DataFrame({"size": "100k", "neighbors": 200, "rank": [32, 64],
+                        "recall_diff_mean": [0.05, 0.02], "recall_diff_ci_low": [0.04, 0.01],
+                        "recall_diff_ci_high": [0.06, 0.03]})
+    assert plot_knn_gain(knn, tmp_path / "c.png").exists()

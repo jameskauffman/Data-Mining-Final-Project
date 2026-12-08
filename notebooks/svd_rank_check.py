@@ -12,6 +12,8 @@ import scipy.sparse as sp
 from src.split import build_train, filter_rare_tracks, load_split
 from src.svd_rec import TruncatedSVDRecommender
 
+from notebooks.svd_experiments import poster_style
+
 RANK = 64
 
 
@@ -49,12 +51,14 @@ for k in (16, 32, 64):
     print(f"Top {k} directions keep {captured[k - 1]:.3f} of ||A||_F^2")
 
 # L11 elbow method: look for where adding another direction stops helping much.
-plt.figure(figsize=(6, 4))
-plt.plot(np.arange(1, RANK + 1), captured, marker=".")
-plt.xlabel("rank k")
-plt.ylabel("fraction of ||A||_F^2 kept")
-plt.title("Elbow plot, real 10k training matrix")
+poster_style()  # same fonts and line widths as the recall figures
+plt.figure(figsize=(9, 6))
+plt.plot(np.arange(1, RANK + 1), captured, color="#D55E00", marker="o", markersize=5)
+plt.xlabel("number of SVD dimensions k")
+plt.ylabel(r"fraction of $\|A\|_F^2$ kept by the top k")
+plt.title("Elbow plot: real playlists (10,000, 0/1 matrix)")
+plt.ylim(bottom=0)
 plt.grid(alpha=0.3)
 plt.tight_layout()
-plt.savefig("figures/svd_elbow.png", dpi=150)
+plt.savefig("figures/svd_elbow.png", dpi=200)
 print("Saved figures/svd_elbow.png")

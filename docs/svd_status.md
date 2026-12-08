@@ -57,6 +57,6 @@ Laptop check (2026-12-07): the 100k validation run at k = 256 reproduced 0.53157
 
 1. Final benchmark (Mueez): includes `svd` and `svd_knn`, configs in
    `notebooks/final_benchmark.py`.
-2. Proposed extra figures (waiting on Lochlan's OK): recall by playlist length, and popularity
-   of recommended songs (ethics section).
+2. Synthetic elbow figure: the code that made the old `svd_elbow_synthetic.png` (20 themes +
+   200 popular songs) is not in the repo, so it was not regenerated in the poster style.
 3. James to review the shared runner changes listed in `docs/svd_results.md`.

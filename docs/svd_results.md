@@ -77,6 +77,27 @@ since an empty playlist has no neighbors. Raw rows: `results/svd_final_test.csv`
 
 ![Recall vs k, 1M](../figures/svd_recall_vs_k_full.png)
 
+**Figure 3.** kNN (200 neighbors) minus plain SVD at the same k, per query, with a paired 95%
+bootstrap CI (validation, 100k). Above the line, kNN wins.
+
+![kNN gain vs k](../figures/svd_knn_gain_vs_k.png)
+
+**Figure 4.** Test Recall@500 by playlist length at 1M playlists, both final configs. The four
+groups split the 1,000 test playlists into quarters by length (244 to 254 playlists each).
+
+![Recall by playlist length](../figures/svd_recall_by_length_1m.png)
+
+**Figure 5.** How popular the songs are: the held-out songs of the 1,000 test playlists (the
+truth) vs the 500 songs recommended for each playlist, at 1M playlists. Popularity is how many
+training playlists have the song.
+
+![Popularity of recommended songs](../figures/svd_popularity_1m.png)
+
+**Figure 6.** Elbow plot: the share of the matrix (||A||_F^2) the top k directions keep, on
+the real 10k 0/1 training matrix (M4D 7.2, L11 elbow method). There is no clear elbow.
+
+![Elbow plot, real data](../figures/svd_elbow.png)
+
 Cost figures (fit time, query time, and memory vs data size) will come from the final
 benchmark, next to the other methods.
 
@@ -96,6 +117,19 @@ benchmark, next to the other methods.
    playlists, plain SVD goes from 0.531 to 0.536, and kNN goes from 0.490 to 0.522, so the gap
    between them shrinks from 0.041 to 0.014. More playlists mean closer neighbors to vote from.
    kNN (k = 64) still does not beat the final plain SVD (k = 256) at any size.
+5. **SVD under-recommends rare songs (figure 5, for the ethics section).** Songs in fewer than
+   100 training playlists are 17.9% of the held-out songs but only 2.1% of plain SVD's
+   recommendations (6.2% for kNN). Both over-recommend songs in 1,000 to 9,999 playlists
+   (58.6% and 51.7% of recommendations vs 41.2% of held-out songs). Neither over-recommends
+   the biggest hits (10,000+ playlists: 13.7% and 14.1% vs 15.1%), which is probably the idf
+   weighting at work. Median popularity: held-out 1,531 playlists, plain SVD 2,404, kNN 2,058.
+   So the bias is against the long tail rather than toward the top hits. Our guess (not
+   tested) is that kNN is less biased because it copies songs from real playlists instead of
+   from smoothed themes.
+6. **Playlist length matters less than expected (figure 4).** Recall is highest for
+   53 to 95 songs (0.589 for plain SVD) and lower for the shortest (10 to 28: 0.502) and the
+   longest (96 to 245: 0.514) quarters. Likely reasons (not tested): short playlists give
+   less to go on, and long ones have more hidden songs to find in a fixed list of 500. Plain and kNN overlap in every group.
 
 ## Limits
 
@@ -112,8 +146,12 @@ benchmark, next to the other methods.
 * In kNN, a query's own training row (its visible songs only) counts as one of its 200
   neighbors. It adds no votes, since all its songs are already in the query, so this costs at
   most 1 of the 200 slots.
-* Not measured yet: how popular the recommended songs are (popularity bias), and recall by
-  playlist length.
+* Popularity (figure 5) compares 500 recommendations per playlist with only that playlist's
+  hidden songs, so long playlists add more held-out songs than short ones. Songs in fewer than
+  5 training playlists are dropped by the rare-song filter and can never be recommended, which
+  explains part of the gap in the 0 to 9 group. Shares are counts, with no CI.
+* Figure 4 compares the two configs group by group with unpaired CIs. Each group has about
+  250 playlists, so only big differences would show.
 
 ## Changes outside the SVD files (for James to review)
 
@@ -149,6 +187,14 @@ python -m notebooks.svd_experiments final --sizes full   # close other apps on a
 
 # Recall figures (figures/svd_recall_vs_k_*.png)
 python -m notebooks.svd_experiments plot
+
+# Figures 3 to 5: save the 1M test recommendations (results/recs/, gitignored; scores go to
+# results/svd_recs_check.csv and match svd_final_test.csv), then draw
+python -m notebooks.svd_experiments recs --size full
+python -m notebooks.svd_experiments extra-plots
+
+# Figure 6, elbow plot (also checks the power method against scipy at 10k)
+python -m notebooks.svd_rank_check
 
 # One single run, e.g. the kNN config on the 100k validation split
 python -m src.run_experiment --method svd_knn --size 100k --rank 64 --svd-method scipy \
