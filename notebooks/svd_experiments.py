@@ -15,7 +15,6 @@ Run from the repo root, in this order:
     python -m notebooks.svd_experiments plot               # recall figures only
     python -m notebooks.svd_experiments recs --size full   # save 1M test recommendations
     python -m notebooks.svd_experiments extra-plots        # length, popularity, kNN gain
-    python -m notebooks.svd_experiments synthetic-elbow    # elbow on 6 clean themes
 
 tune  -> results/svd_tune.csv   (validation split only, this is where k and the weighting get picked)
 scale -> results/svd_scale.csv  (test split, scored once at 10k, 100k, full with the picked settings)
@@ -45,8 +44,7 @@ import scipy.sparse as sp
 
 from src.metrics import assert_valid_recommendations, bootstrap_ci, per_playlist_metrics, summarize
 from src.run_experiment import append_result_row, frac_short_lists, prepare_run
-from src.split import SEED
-from src.svd_rec import TruncatedSVDRecommender, power_method_svd
+from src.svd_rec import TruncatedSVDRecommender
 
 VAL = "data/processed/split_val.npz"
 TEST = "data/processed/split.npz"
@@ -401,80 +399,6 @@ def extra_plots(args):
     print(plot_knn_gain(pd.read_csv(RESULTS / "svd_knn_tune.csv"), FIGURES / "svd_knn_gain_vs_k.png"))
 
 
-def elbow_curve(A, max_k):
-    """Share of ||A||_F^2 the top k directions keep, for k = 1 .. max_k (M4D 7.2).
-
-    ||A - A_k||_F^2 is the sum of the left-out sigma_j^2, so the top k keep the sum of the
-    first k sigma_j^2. A is 0/1, so ||A||_F^2 is just the number of nonzeros.
-    """
-    s, _ = power_method_svd(A, max_k)
-    return np.cumsum(s ** 2) / A.nnz
-
-
-def mixed_theme_playlists(pop_frac, n=6000, n_themes=6, per_theme=400, n_extra=3000,
-                          length=30, seed=SEED):
-    """Synthetic 0/1 playlists: 6 themes of 400 songs each plus 3000 songs in no theme.
-
-    Each playlist picks one theme. round(pop_frac * length) of its songs are drawn from all
-    songs by Zipf popularity (p ~ 1 / rank, ranks shuffled once), the rest from its theme.
-    A song drawn twice counts once (sets), so a few playlists end up slightly shorter.
-    """
-    rng = np.random.default_rng(seed)
-    n_songs = n_themes * per_theme + n_extra
-    rank = rng.permutation(n_songs) + 1  # song j has popularity rank rank[j]
-    p_pop = (1 / rank) / (1 / rank).sum()
-    n_pop = int(round(pop_frac * length))
-    rows, cols = [], []
-    for i in range(n):
-        theme = rng.integers(n_themes)
-        songs = theme * per_theme + rng.choice(per_theme, length - n_pop, replace=False)
-        if n_pop:
-            songs = np.concatenate([songs, rng.choice(n_songs, n_pop, replace=False, p=p_pop)])
-        songs = np.unique(songs)
-        rows += [i] * len(songs)
-        cols += songs.tolist()
-    return sp.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n_songs))
-
-
-def dimension_gains(A, max_k):
-    """Share of ||A||_F^2 each extra dimension adds: sigma_k^2 / ||A||_F^2, k = 1 .. max_k."""
-    return np.diff(elbow_curve(A, max_k), prepend=0)
-
-
-SYNTH_LINES = {0.0: dict(color="#0072B2", marker="o", label="clean themes (0% popular songs)"),
-               0.3: dict(color="#D55E00", marker="s", label="30% popular songs mixed in")}
-
-
-def plot_synthetic_elbow(path, max_k=15, pop_fracs=(0.0, 0.3)):
-    """Two elbow lines on one figure: the same 6 themes with and without popular songs."""
-    gains = {f: dimension_gains(mixed_theme_playlists(f), max_k) for f in pop_fracs}
-    fig, ax = plt.subplots(figsize=(10, 6))
-    for f, g in gains.items():
-        ax.plot(np.arange(1, max_k + 1), g, **SYNTH_LINES[f])
-    ax.axvline(6, color="black", linestyle="--", linewidth=1.5, label="6 themes (truth)")
-    ax.set_xticks(range(1, max_k + 1))
-    ax.set_xlabel("SVD dimension k")
-    ax.set_ylabel(r"share of $\|A\|_F^2$ added by dimension k")
-    ax.set_title("Synthetic playlists with 6 themes: the elbow appears and disappears")
-    ax.set_ylim(bottom=0)
-    ax.grid(alpha=0.3)
-    ax.legend(loc="upper right")
-    fig.tight_layout()
-    fig.savefig(path, dpi=200)
-    plt.close(fig)
-    return path, gains
-
-
-def synthetic_elbow(args):
-    FIGURES.mkdir(exist_ok=True)
-    poster_style()
-    path, gains = plot_synthetic_elbow(FIGURES / "svd_elbow_synthetic.png")
-    for f, g in gains.items():
-        print(f"pop_frac={f}: gains k=1..8 " + " ".join(f"{x:.4f}" for x in g[:8])
-              + f"  gain(6)/gain(7) = {g[5] / g[6]:.2f}")
-    print(path)
-
-
 def plot(args):
     """Recall figures only. Time and memory figures come from notebooks/final_benchmark.py."""
     FIGURES.mkdir(exist_ok=True)
@@ -526,7 +450,6 @@ def main():
     p.add_argument("--size", default="full", choices=["10k", "100k", "full"])
     p.set_defaults(fn=recs)
     sub.add_parser("extra-plots").set_defaults(fn=extra_plots)
-    sub.add_parser("synthetic-elbow").set_defaults(fn=synthetic_elbow)
 
     sub.add_parser("plot").set_defaults(fn=plot)
     args = parser.parse_args()

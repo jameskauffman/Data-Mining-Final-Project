@@ -94,22 +94,10 @@ training playlists have the song.
 ![Popularity of recommended songs](../figures/svd_popularity_1m.png)
 
 **Figure 6.** Elbow plot: the share of the matrix (||A||_F^2) the top k directions keep, on
-the real 10k 0/1 training matrix (M4D 7.2, L11 elbow method). There is no clear elbow.
+the real 10k 0/1 training matrix (M4D 7.2, L11 elbow method). There's no clear elbow on the
+real data, so k was picked by validation recall.
 
 ![Elbow plot, real data](../figures/svd_elbow.png)
-
-**Figure 7.** When does an elbow show up? Synthetic playlists with 6 themes (6,000 playlists,
-6 themes of 400 songs plus 3,000 songs in no theme, 30 songs per playlist, each playlist from
-one theme). Each line is the share of ||A||_F^2 that dimension k adds (power method). With
-perfectly clean themes (blue), dimensions 1 to 6 each add about 0.0125 and dimension 7 adds
-about 12 times less: a clear elbow at k = 6. With 30% of each playlist's songs drawn from all
-songs by Zipf popularity (orange), dimension 1 is the popularity direction, and after that the
-gains shrink smoothly with no drop at k = 6, even though the same 6 themes are still in the data.
-Our real-data plot (figure 6) looks like the second case. So no elbow does not mean playlists
-have no themes. It means the elbow method can't pick k for this kind of data, which is why k
-was picked on validation recall.
-
-![Elbow plot, synthetic data](../figures/svd_elbow_synthetic.png)
 
 Cost figures (fit time, query time, and memory vs data size) will come from the final
 benchmark, next to the other methods.
@@ -208,9 +196,6 @@ python -m notebooks.svd_experiments extra-plots
 
 # Figure 6, elbow plot (also checks the power method against scipy at 10k)
 python -m notebooks.svd_rank_check
-
-# Figure 7, elbow with clean themes vs 30% popular songs (synthetic, seed 2026)
-python -m notebooks.svd_experiments synthetic-elbow
 
 # One single run, e.g. the kNN config on the 100k validation split
 python -m src.run_experiment --method svd_knn --size 100k --rank 64 --svd-method scipy \
