@@ -152,7 +152,9 @@ class TruncatedSVDRecommender:
         batch = max(1, min(100, 20_000_000 // len(self.cols)))
         for start in range(0, Q.shape[0], batch):
             Qb = Q[start:start + batch]
-            Qw = Qb @ sp.diags(self.weights)  # same weights the SVD was fit on
+            # Same weights the SVD was fit on, in V's type so numpy doesn't convert all of V
+            # to float64 on every batch (a 1.2 GB copy at 1M with float32).
+            Qw = (Qb @ sp.diags(self.weights)).astype(self.V.dtype)
             scores = (Qw @ self.V.T) @ self.V  # project onto the top k directions and back
             if self.rescale:
                 # Back to the 0/1 scale. A weight of 0 means the song is in every

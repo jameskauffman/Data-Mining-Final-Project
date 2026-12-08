@@ -12,8 +12,9 @@ the team picks for all three methods.
   `svds` also builds A V and a dense SVD of it, which ran out of memory at 1M.
 * `ncv` caps ARPACK's working vectors (default 2k + 1). 320 for k = 256 gave identical
   results and less memory.
-* `dtype="float32"` halves SVD memory. Identical recall to float64 at 100k, k = 256
-  (0.531571 both). Use it on an 8 GB laptop.
+* `dtype="float32"` halves SVD memory with identical recall to float64 (validation, k = 256:
+  0.531571 at 100k and 0.542696 at 1M both ways). At 1M it fit in 514 s vs 741 s and added
+  2.5 GB vs 4.5 GB, about 4.3 GB total for the process. Use it on an 8 GB laptop.
 * `--measure-memory` in the runner adds `peak_mem_mb`: memory added during fit + recommend,
   sampled every 10 ms. Data loading is not counted.
 * `notebooks/svd_experiments.py` runs every SVD experiment (tune, scale, power, plot).
