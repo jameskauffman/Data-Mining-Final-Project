@@ -171,6 +171,23 @@ Note: project.md mentions peer review in class on Nov 3 and the report due Nov 1
 | T19 | [GH] | Run all methods on synthetic data, including sizes above 1M if memory allows | Results saved with generator name and parameters |
 | T20 | [CC] | Failure analysis: why did the winner win, where does each method break (short playlists, rare tracks, niche genres) | 1 page of findings backed by figures |
 
+### Phase 4b: Finish MinHash/LSH and the shared timing run (Dec 7 to Dec 8)
+
+Full specs, tuning grid, figure list, and Copilot prompts are in `docs/minhash_plan.md`.
+These carry out T16 and T17 for MinHash and the cross-method timing for all methods.
+
+| ID | Owner tool | Task | Acceptance check |
+|---|---|---|---|
+| M0 | team | Merge `lochlan/svd-draft` runner changes (`--measure-memory`) into main | M1 builds on main with no conflict (done 2026-12-07, merged locally) |
+| M1 | [GH] | Runner: `prepare_run`, `score_recommendations`, `index_size_mb`/`machine`/`extra` columns, `--save-recs`, `--trace-malloc`, `--weight-power` | Old flags give the same metrics; tests pass |
+| M2 | [GH] | MinHash: `weight_power`, uncapped `max_candidates`, `set_banding`, `extra_stats` | p = 1 and `set_banding` give identical recs to a fresh fit; T7 equality test passes |
+| M3 | [GH] | `notebooks/minhash_experiments.py`: tune (validation, 10k/100k/1M), best, scale (test, 3 repeats, own process), ablation, plot F1 to F5 | Resumable; rows in `results/minhash_tune.csv` and `minhash_scale.csv` |
+| M4 | [CC] | Exact-Jaccard kNN recommender and LSH neighbor recall vs exact neighbors (plan 6A sanity check) | Neighbor recall table at 3 sizes; exact Jaccard matches brute force |
+| M5 | [GH] | `notebooks/final_benchmark.py`: final config of every method, 3 sizes, 3 repeats, one machine | `results/final_table.md` with median time, memory, metrics + CI |
+| M6 | [GH] | `notebooks/final_plots.py`: figures F6 to F9 | PNGs in `figures/` |
+| M7 | [CC] | Review [GH] output, pick the MinHash config by the rule fixed in advance, write `docs/minhash_tuning_note.md` | Choice comes from validation only |
+| M8 | [CC] | MinHash failure analysis (by query length and hidden-track popularity) | Figure F10 and a short write-up |
+
 ### Phase 5: Writing and poster (Nov 25 to Dec 18)
 
 | ID | Owner tool | Task | Due |
