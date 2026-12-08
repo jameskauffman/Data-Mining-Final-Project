@@ -45,12 +45,12 @@ python -m src.split                                       # test and validation 
 python -m src.run_experiment --method popularity --size 10k
 ```
 
-`run_experiment` appends one row to `results/runs.csv`. Methods: `popularity`, `random`, `minhash_lsh`. Sizes: `10k`, `100k`, `full`. Useful options:
+`run_experiment` appends one row to `results/runs.csv`. Methods: `popularity`, `random`, `minhash_lsh`, `frequent_itemsets`, `svd`, `svd_knn`. Sizes: `10k`, `100k`, `full`. Useful options:
 
 * `--split-path data/processed/split_val.npz` while tuning. Never tune on the test split.
 * `--min-track-count 0` for the full-vocabulary ablation (the default 5 drops rare tracks, plan.md section 2).
 * `--bands`, `--rows`, `--n-hashes`, `--max-candidates` for MinHash/LSH.
-* `--rank`, `--svd-method power|scipy`, `--svd-weighting none|idf`, `--svd-rescale` for SVD. `python -m notebooks.svd_experiments --help` runs the whole SVD sweep.
+* `--rank`, `--svd-method power|scipy`, `--svd-weighting none|idf`, `--svd-rescale`, `--svd-dtype float32`, `--svd-ncv` for SVD. `--method svd_knn --svd-neighbors 200` is the kNN-in-SVD-space variant. `python -m notebooks.svd_experiments --help` runs every SVD experiment; results and configs are in `docs/svd_results.md`.
 * `--measure-memory` adds a `peak_mem_mb` column (memory added during fit + recommend). Write those runs to their own CSV.
 
 ## AI use

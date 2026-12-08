@@ -10,6 +10,7 @@ METHOD_COLORS = {
     "exact_knn": "#56B4E9",
     "frequent_itemsets": "#009E73",
     "svd": "#D55E00",
+    "svd_knn": "#CC79A7",
 }
 
 METHOD_LABELS = {
@@ -19,6 +20,7 @@ METHOD_LABELS = {
     "exact_knn": "Exact Jaccard kNN",
     "frequent_itemsets": "Frequent itemsets",
     "svd": "Truncated SVD",
+    "svd_knn": "SVD + kNN",
 }
 
 METHOD_MARKERS = {
@@ -28,6 +30,7 @@ METHOD_MARKERS = {
     "exact_knn": "D",
     "frequent_itemsets": "^",
     "svd": "v",
+    "svd_knn": "<",
 }
 
 SIZE_TO_N = {"10k": 10_000, "100k": 100_000, "full": 1_000_000}

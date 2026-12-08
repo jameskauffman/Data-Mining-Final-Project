@@ -4,7 +4,10 @@ import numpy as np
 import scipy.sparse as sp
 
 from src.metrics import PAD
-from src.svd_rec import TruncatedSVDRecommender, idf_weights, power_method_svd, top_k
+import pytest
+
+from src.svd_rec import (TruncatedSVDRecommender, idf_weights, power_method_svd, top_k,
+                         unit_rows, vote)
 
 
 def theme_playlists(n=600, n_themes=6, songs_per_theme=40, length=15, seed=0):
@@ -113,3 +116,85 @@ def test_float32_gives_the_same_recommendations():
     same = np.mean([len(set(recs["float64", "scipy"][i]) & set(recs["float32", m][i])) / (per - 15)
                     for i in range(50) for m in ("power", "scipy")])
     assert same > 0.95
+
+
+# kNN in SVD space (neighbors=m)
+
+def test_unit_rows_gives_length_one_and_keeps_zero_rows():
+    E = np.array([[3.0, 4.0], [0.0, 0.0], [-1.0, 0.0]], dtype=np.float32)
+    out = unit_rows(E)
+    assert out is E  # in place, no copy
+    assert np.allclose(E, [[0.6, 0.8], [0, 0], [-1, 0]])
+    assert E.dtype == np.float32
+
+
+def test_vote_sums_similarities_and_drops_query_songs():
+    # playlist 0 has songs 0, 1, 2; playlist 1 has 1, 3; playlist 2 has 3, 4
+    X = sp.csr_matrix(np.array([[1, 1, 1, 0, 0], [0, 1, 0, 1, 0], [0, 0, 0, 1, 1]], dtype=float))
+    top = vote(X, np.array([0, 1, 2]), np.array([0.5, 0.4, -0.9]), np.array([0]), k=10)
+    # song 1: 0.5 + 0.4, song 2: 0.5, song 3: 0.4 (playlist 2's -0.9 counts as 0),
+    # song 4 only has a 0 vote so it is dropped, song 0 is in the query
+    assert top.tolist() == [1, 2, 3]
+    assert vote(X, np.array([0, 1]), np.array([0.5, 0.4]), np.array([0]), k=2).tolist() == [1, 2]
+
+
+def test_vote_breaks_ties_by_lower_song():
+    X = sp.csr_matrix(np.array([[0, 0, 1, 1, 1]], dtype=float))
+    assert vote(X, np.array([0]), np.array([1.0]), np.array([], dtype=int), k=3).tolist() == [2, 3, 4]
+
+
+def test_embed_puts_a_training_playlist_on_its_own_row():
+    X, _, _ = theme_playlists()
+    model = TruncatedSVDRecommender(rank=6, method="scipy", weighting="idf", neighbors=10)
+    model.fit(X)
+    Qe = model.embed(X[:20][:, model.cols].tocsr())
+    assert np.allclose(Qe, model.E[:20], atol=1e-6)
+    assert np.allclose(np.linalg.norm(model.E, axis=1), 1)
+
+
+def test_knn_follows_recommender_rules():
+    X, _, _ = theme_playlists()
+    model = TruncatedSVDRecommender(rank=6, method="scipy", weighting="idf", neighbors=20)
+    model.fit(X)
+    recs = model.recommend(X[:50], k=30)
+    assert recs.shape == (50, 30)
+    for i in range(50):
+        row = recs[i][recs[i] != PAD]
+        assert len(set(row)) == len(row)
+        assert not np.isin(row, X[i].indices).any()
+        assert row.max() < 6 * 40
+
+
+def test_knn_recommends_songs_from_the_same_theme():
+    X, themes, per = theme_playlists()
+    model = TruncatedSVDRecommender(rank=6, method="scipy", weighting="idf", neighbors=20)
+    model.fit(X)
+    recs = model.recommend(X[:100], k=per - 15)
+    same_theme = np.mean([(recs[i][recs[i] != PAD] // per == themes[i]).mean() for i in range(100)])
+    assert same_theme > 0.95
+
+
+def test_knn_pads_when_neighbors_have_too_few_songs():
+    X, _, _ = theme_playlists()
+    model = TruncatedSVDRecommender(rank=6, method="scipy", neighbors=1)
+    model.fit(X)
+    # One neighbor has 15 songs, so a list of 100 has at least 85 pads (no fallback).
+    recs = model.recommend(X[:20], k=100)
+    assert ((recs == PAD).sum(axis=1) >= 85).all()
+
+
+def test_knn_votes_only_with_training_rows():
+    """The neighbors' songs come from the matrix given to fit, nothing else."""
+    X, _, _ = theme_playlists()
+    X_train = X.copy()
+    X_train.data[X_train.indptr[1]:X_train.indptr[2]] = 0  # empty out playlist 1
+    X_train.eliminate_zeros()
+    model = TruncatedSVDRecommender(rank=6, method="scipy", neighbors=600)
+    model.fit(X_train)
+    assert model.X_train is X_train
+    assert np.allclose(model.E[1], 0)  # an empty playlist is similar to nothing
+
+
+def test_knn_rejects_zero_neighbors():
+    with pytest.raises(ValueError):
+        TruncatedSVDRecommender(neighbors=0)
