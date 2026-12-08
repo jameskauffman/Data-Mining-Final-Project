@@ -15,6 +15,7 @@ Run from the repo root, in this order:
     python -m notebooks.svd_experiments plot               # recall figures only
     python -m notebooks.svd_experiments recs --size full   # save 1M test recommendations
     python -m notebooks.svd_experiments extra-plots        # length, popularity, kNN gain
+    python -m notebooks.svd_experiments synthetic-elbow    # elbow on 6 clean themes
 
 tune  -> results/svd_tune.csv   (validation split only, this is where k and the weighting get picked)
 scale -> results/svd_scale.csv  (test split, scored once at 10k, 100k, full with the picked settings)
@@ -44,7 +45,7 @@ import scipy.sparse as sp
 
 from src.metrics import assert_valid_recommendations, bootstrap_ci, per_playlist_metrics, summarize
 from src.run_experiment import append_result_row, frac_short_lists, prepare_run
-from src.svd_rec import TruncatedSVDRecommender
+from src.svd_rec import TruncatedSVDRecommender, power_method_svd
 
 VAL = "data/processed/split_val.npz"
 TEST = "data/processed/split.npz"
@@ -399,6 +400,46 @@ def extra_plots(args):
     print(plot_knn_gain(pd.read_csv(RESULTS / "svd_knn_tune.csv"), FIGURES / "svd_knn_gain_vs_k.png"))
 
 
+def elbow_curve(A, max_k):
+    """Share of ||A||_F^2 the top k directions keep, for k = 1 .. max_k (M4D 7.2).
+
+    ||A - A_k||_F^2 is the sum of the left-out sigma_j^2, so the top k keep the sum of the
+    first k sigma_j^2. A is 0/1, so ||A||_F^2 is just the number of nonzeros.
+    """
+    s, _ = power_method_svd(A, max_k)
+    return np.cumsum(s ** 2) / A.nnz
+
+
+def plot_synthetic_elbow(path, max_k=30):
+    """Elbow plot on the test suite's theme_playlists(): 600 playlists, each taking 15 songs
+    from one of 6 themes of 40 songs. With 6 clean themes the elbow should sit at k = 6."""
+    from tests.test_svd_rec import theme_playlists  # same generator the unit tests use
+    X, _, _ = theme_playlists()
+    captured = elbow_curve(X, max_k)
+    fig, ax = plt.subplots(figsize=(9, 6))
+    ax.plot(np.arange(1, max_k + 1), captured, color="#D55E00", marker="o", markersize=5)
+    ax.axvline(6, color="black", linestyle="--", linewidth=1.5, label="6 themes")
+    ax.set_xlabel("number of SVD dimensions k")
+    ax.set_ylabel(r"fraction of $\|A\|_F^2$ kept by the top k")
+    ax.set_title("Elbow plot: synthetic playlists (6 clean themes)")
+    ax.set_ylim(bottom=0)
+    ax.grid(alpha=0.3)
+    ax.legend(loc="lower right")
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+    return path, captured
+
+
+def synthetic_elbow(args):
+    FIGURES.mkdir(exist_ok=True)
+    poster_style()
+    path, captured = plot_synthetic_elbow(FIGURES / "svd_elbow_synthetic.png")
+    for k in (5, 6, 7, 12):
+        print(f"top {k} keep {captured[k - 1]:.3f}")
+    print(path)
+
+
 def plot(args):
     """Recall figures only. Time and memory figures come from notebooks/final_benchmark.py."""
     FIGURES.mkdir(exist_ok=True)
@@ -450,6 +491,7 @@ def main():
     p.add_argument("--size", default="full", choices=["10k", "100k", "full"])
     p.set_defaults(fn=recs)
     sub.add_parser("extra-plots").set_defaults(fn=extra_plots)
+    sub.add_parser("synthetic-elbow").set_defaults(fn=synthetic_elbow)
 
     sub.add_parser("plot").set_defaults(fn=plot)
     args = parser.parse_args()

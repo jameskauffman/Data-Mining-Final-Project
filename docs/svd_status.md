@@ -50,6 +50,9 @@ Laptop check (2026-12-07): the 100k validation run at k = 256 reproduced 0.53157
   sentence goes in the report.
 * `results/svd_knn_memory.csv`, `results/laptop_check.csv`: laptop runs used to check that the
   kNN embedding fits in memory before the 1M runs.
+* The old synthetic elbow (20 themes + 200 popular songs) was made by code that was never
+  committed. It was replaced on 2026-12-07 by an elbow on the 6-theme `theme_playlists()`
+  generator from the tests (`python -m notebooks.svd_experiments synthetic-elbow`).
 * The two cost figures (`svd_cost_vs_size.png`, `svd_power_vs_scipy.png`) were deleted on
   2026-12-07 so they can't end up in the report. Cost figures will come from the final benchmark.
 
@@ -57,6 +60,4 @@ Laptop check (2026-12-07): the 100k validation run at k = 256 reproduced 0.53157
 
 1. Final benchmark (Mueez): includes `svd` and `svd_knn`, configs in
    `notebooks/final_benchmark.py`.
-2. Synthetic elbow figure: the code that made the old `svd_elbow_synthetic.png` (20 themes +
-   200 popular songs) is not in the repo, so it was not regenerated in the poster style.
-3. James to review the shared runner changes listed in `docs/svd_results.md`.
+2. James to review the shared runner changes listed in `docs/svd_results.md`.

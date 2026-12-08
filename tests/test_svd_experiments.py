@@ -7,7 +7,7 @@ from notebooks.svd_experiments import (FINAL, POP_LABELS, final_command, frac_lo
                                        knn_rows, length_bins, paired_recall_diff,
                                        plot_knn_gain, plot_popularity, plot_recall_by_length,
                                        plot_recall_vs_k, popularity_shares, recall_by_group,
-                                       recs_path)
+                                       recs_path, elbow_curve, plot_synthetic_elbow)
 from src.run_experiment import prepare_run
 from src.split import make_split, save_split
 
@@ -167,3 +167,18 @@ def test_extra_figures_draw(tmp_path):
                         "recall_diff_mean": [0.05, 0.02], "recall_diff_ci_low": [0.04, 0.01],
                         "recall_diff_ci_high": [0.06, 0.03]})
     assert plot_knn_gain(knn, tmp_path / "c.png").exists()
+
+
+def test_elbow_curve_matches_the_full_svd():
+    A = make_playlists(n_rows=80, n_tracks=50, max_len=30)
+    s = np.linalg.svd(A.toarray(), compute_uv=False)
+    assert np.allclose(elbow_curve(A, 10), np.cumsum(s[:10] ** 2) / A.nnz, rtol=1e-3)
+
+
+def test_synthetic_elbow_bends_at_six_themes(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    path, captured = plot_synthetic_elbow(tmp_path / "elbow.png", max_k=12)
+    assert path.exists()
+    gains = np.diff(captured)  # what each extra direction adds
+    assert gains[:5].min() > 5 * gains[5:].max()  # big steps up to k = 6, small after
