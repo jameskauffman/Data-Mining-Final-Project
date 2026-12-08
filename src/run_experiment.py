@@ -12,11 +12,13 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+import psutil
 import scipy.sparse as sp
 
 from .baselines import make_recommender
@@ -91,31 +93,69 @@ def append_result_row(csv_path: Path, row: dict):
         writer.writerow(row)
 
 
+def peak_rss_added_mb(fn, every_s=0.01):
+    """Run fn() and return (its result, the most memory it added on top of what the
+    process already used, in MB).
+
+    A background thread reads the process's resident memory (RSS) every 10 ms and keeps
+    the highest value. Loading the data happens before this, so it isn't counted.
+    """
+    proc = psutil.Process()
+    base = peak = proc.memory_info().rss
+    stop = threading.Event()
+
+    def watch():
+        nonlocal peak
+        while not stop.is_set():
+            peak = max(peak, proc.memory_info().rss)
+            stop.wait(every_s)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        result = fn()
+    finally:
+        stop.set()
+        watcher.join()
+    peak = max(peak, proc.memory_info().rss)
+    return result, (peak - base) / 2**20
+
+
 def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Path,
-             seed=SEED, min_track_count=MIN_TRACK_COUNT, params=None):
-    """Run fit/recommend/eval once and return the result row."""
+             seed=SEED, min_track_count=MIN_TRACK_COUNT, params=None, measure_memory=False):
+    """Run fit/recommend/eval once and return the result row.
+
+    measure_memory=True adds a peak_mem_mb column: memory added during fit + recommend.
+    """
     params = params or {}
     X = sp.load_npz(matrix_path_for_size(processed_dir, size)).tocsr()
     split = load_split(split_path)
     check_split_fits(split, X.shape[0])
     X_train = build_train(X, split)
+    n_rows, n_tracks = X.shape
+    del X  # build_train made a copy; at 1M the original is another ~500 MB
     assert_no_leakage(X_train, split)
     X_train, kept = filter_rare_tracks(X_train, min_track_count)
     queries = build_queries(X_train, split)
 
     recommender = build_method(method, params, seed=seed)
-    t0 = time.perf_counter()
-    recommender.fit(X_train)
-    fit_time_s = time.perf_counter() - t0
 
-    t1 = time.perf_counter()
-    recs = recommender.recommend(queries, k=k)
-    total_query_s = time.perf_counter() - t1
+    def fit_and_recommend():
+        t0 = time.perf_counter()
+        recommender.fit(X_train)
+        t1 = time.perf_counter()
+        recs = recommender.recommend(queries, k=k)
+        return recs, t1 - t0, time.perf_counter() - t1
+
+    if measure_memory:
+        (recs, fit_time_s, total_query_s), peak_mem_mb = peak_rss_added_mb(fit_and_recommend)
+    else:
+        recs, fit_time_s, total_query_s = fit_and_recommend()
 
     assert_valid_recommendations(recs, queries, k=k)
     metric_row = summarize(recs, split.hidden, seed=seed)
 
-    return {
+    row = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "method": method,
         "params": json.dumps(params, sort_keys=True),
@@ -124,8 +164,8 @@ def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Pa
         "k": k,
         "seed": seed,
         "min_track_count": min_track_count,
-        "n_rows": X.shape[0],
-        "n_tracks": X.shape[1],
+        "n_rows": n_rows,
+        "n_tracks": n_tracks,
         "n_tracks_kept": int(kept.sum()),
         "n_test": len(split.test_rows),
         "n_empty_queries": int(np.sum(np.diff(queries.indptr) == 0)),
@@ -133,6 +173,9 @@ def run_once(method: str, size: str, k: int, processed_dir: Path, split_path: Pa
         "mean_query_time_s": total_query_s / len(split.test_rows),
         **metric_row,
     }
+    if measure_memory:
+        row["peak_mem_mb"] = round(peak_mem_mb, 1)
+    return row
 
 
 def main(argv=None):
@@ -155,6 +198,16 @@ def main(argv=None):
     svd = parser.add_argument_group("svd options")
     svd.add_argument("--rank", type=int, default=64)
     svd.add_argument("--svd-method", choices=["power", "scipy"], default="power")
+    svd.add_argument("--svd-weighting", choices=["none", "idf"], default="none")
+    svd.add_argument("--svd-rescale", action="store_true",
+                     help="divide idf-weighted scores back by the weights before ranking")
+    svd.add_argument("--svd-dtype", choices=["float64", "float32"], default="float64",
+                     help="float32 halves SVD memory (use it for 1M on an 8 GB laptop)")
+    svd.add_argument("--svd-ncv", type=int, default=None,
+                     help="ARPACK working vectors for --svd-method scipy (default 2k+1); "
+                          "lower saves memory at 1M")
+    parser.add_argument("--measure-memory", action="store_true",
+                        help="add a peak_mem_mb column (memory added during fit + recommend)")
     args = parser.parse_args(argv)
 
     params = {}
@@ -163,6 +216,12 @@ def main(argv=None):
                   "max_candidates": args.max_candidates}
     elif args.method == "svd":
         params = {"rank": args.rank, "method": args.svd_method}
+        if args.svd_weighting != "none":  # keep old param strings the same for old runs
+            params.update(weighting=args.svd_weighting, rescale=args.svd_rescale)
+        if args.svd_ncv is not None:
+            params["ncv"] = args.svd_ncv
+        if args.svd_dtype != "float64":
+            params["dtype"] = args.svd_dtype
 
     row = run_once(
         method=args.method,
@@ -173,6 +232,7 @@ def main(argv=None):
         seed=args.seed,
         min_track_count=args.min_track_count,
         params=params,
+        measure_memory=args.measure_memory,
     )
     append_result_row(Path(args.results_csv), row)
     print(
