@@ -180,6 +180,12 @@ Claude Code writes this, because it is evaluation logic.
   `results/minhash_neighbor_jaccard.npz` for figure F1.
 * Tests: exact Jaccard matches `exact_jaccard` in `minhash_lsh.py` on the fixture; no query
   track recommended; no hidden track in training.
+* Done 2026-12-07. Exact Jaccard comes from an inverted index (track -> playlists) and
+  `np.bincount`, not from Q X^T, which is the same number but uses far less memory. The
+  voting is inherited from `MinHashLSHRecommender`, so only the neighbor step differs.
+  `minhash_sanity knn-tune` tunes `n_neighbors` (25 to 1000) x p (1, 2) on validation, and
+  `knn-best` writes `results/exact_knn_best.json` with the same picking rule as MinHash,
+  which `final_benchmark.py` reads.
 
 ### M5 [GH] One timing run for all methods (`notebooks/final_benchmark.py`)
 
@@ -248,7 +254,9 @@ or the shared timing run.
 | F7 | `recall_vs_size.png` | Recall@500 with 95% CI vs size, one line per method | M6 |
 | F8 | `recall_vs_cost_1m.png` | At 1M: Recall@500 vs mean query time (log x), marker area = peak memory, each point labeled | M6 |
 | F9 | `metrics_1m.png` | Grouped bars of the 4 metrics at 1M with CI, one bar per method | M6 |
-| F10 | `recall_by_length.png`, `recall_by_popularity.png` | M8 failure analysis | M8 (CC) |
+| F10 | `recall_by_length.png`, `recall_by_popularity.png` | M8 failure analysis | M8 (CC); drawn by `notebooks/minhash_report_plots.py failure` |
+| F11 | `minhash_scale.png` | Picked config on the test split vs size: recall with CI (filter vs no filter), fit time, query time, memory (RSS peak, index size, tracemalloc) | `notebooks/minhash_report_plots.py scale` |
+| F12 | `minhash_tune_tradeoff.png` | Every validation tuning config, recall vs query time, rule's pick circled, final 1M pick starred | `notebooks/minhash_report_plots.py tradeoff` |
 
 ## 8. Prompts to give Copilot
 

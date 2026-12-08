@@ -218,3 +218,18 @@ def test_minhash_figures_are_written(tmp_path, monkeypatch):
                  "minhash_jaccard_estimate"]:
         assert (tmp_path / f"{name}.png").stat().st_size > 0
     assert not (tmp_path / "minhash_neighbor_recall.png").exists()
+
+
+def test_neighbor_recall_figure_one_panel_per_banding(tmp_path, monkeypatch):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    monkeypatch.setattr(me, "FIGURES", tmp_path)
+    monkeypatch.setattr(me, "RESULTS", tmp_path)
+    rows = [{"size": size, "n_hashes": nh, "bands": b, "rows": r, "n_neighbors": n,
+             "neighbor_recall": 0.9 / r, "median_candidates": 100.0}
+            for size in ("10k", "100k") for nh, b, r in ((128, 64, 2), (128, 128, 1))
+            for n in (10, 50)]
+    pd.DataFrame(rows).to_csv(tmp_path / "minhash_neighbor_recall.csv", index=False)
+    me._plot_neighbor_recall(plt, ["10k", "100k", "full"])
+    assert (tmp_path / "minhash_neighbor_recall.png").stat().st_size > 0

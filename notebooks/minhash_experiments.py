@@ -283,27 +283,44 @@ def plot(args):
 
 def _plot_s_curve(plt, picked):
     """F1. Candidate probability vs Jaccard, over real top-50 neighbor Jaccards (from M4)."""
-    s = np.linspace(0, 1, 400)
-    fig, ax = plt.subplots(figsize=(7, 4))
+    s = np.linspace(0, 1, 800)
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    handles = []
     npz = RESULTS / "minhash_neighbor_jaccard.npz"
     if npz.exists():
         data = np.load(npz)
-        for key in data.files:  # one array per size, named jaccard_<size>
-            ax2 = ax.twinx() if key == data.files[0] else ax2
-            ax2.hist(np.ravel(data[key]), bins=40, range=(0, 1), alpha=0.25, density=True,
-                     label=f"top-50 neighbor Jaccard ({key.replace('jaccard_', '')})")
-        ax2.set_ylabel("density of real neighbors")
+        ax2 = ax.twinx()
+        greys = {"10k": "#CCCCCC", "100k": "#999999", "full": "#555555"}
+        for size in ["10k", "100k", "full"]:  # arrays are named jaccard_<size>
+            if f"jaccard_{size}" not in data.files:
+                continue
+            _, _, patches = ax2.hist(np.ravel(data[f"jaccard_{size}"]), bins=100, range=(0, 1),
+                                     density=True, histtype="stepfilled", alpha=0.45,
+                                     color=greys[size],
+                                     label=f"true top-50 neighbors, {'1M' if size == 'full' else size}")
+            handles.append(patches[0])
+        ax2.set_ylabel("density of real neighbors' Jaccard")
+        ax.set_zorder(ax2.get_zorder() + 1)  # curves on top of the histogram
+        ax.patch.set_visible(False)
     else:
-        print(f"{npz} not found (needs M4): F1 drawn without the histogram")
+        print(f"{npz} not found (run notebooks.minhash_sanity neighbors): "
+              "F1 drawn without the histogram")
     bandings = [(32, 4), (64, 2), (128, 1), (256, 1)]
     if picked:
         bandings.append((picked["bands"], picked["rows"]))
-    for bands, rows in dict.fromkeys(bandings):
-        ax.plot(s, s_curve(s, bands, rows), label=f"{bands}x{rows}")
+    curve_colors = ["#CC79A7", "#E69F00", "#0072B2", "#D55E00", "#000000"]
+    for (bands, rows), color in zip(dict.fromkeys(bandings), curve_colors):
+        picked_here = picked and (bands, rows) == (picked["bands"], picked["rows"])
+        line, = ax.plot(s, s_curve(s, bands, rows), color=color, linewidth=2,
+                        linestyle="--" if picked_here else "-",
+                        label=f"{bands}x{rows} (threshold {(1 / bands) ** (1 / rows):.3f})"
+                              + (", picked" if picked_here else ""))
+        handles.insert(len(handles), line)
+    ax.set_xlim(0, 0.7)
     ax.set_xlabel("true Jaccard of the two playlists")
     ax.set_ylabel("P(become LSH candidates)")
-    ax.set_title("LSH S-curves vs where real neighbors sit")
-    ax.legend(loc="center right")
+    ax.set_title("LSH S-curves vs where real neighbors sit (validation queries)")
+    ax.legend(handles=handles, loc="center right", fontsize=8)
     ax.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(FIGURES / "minhash_s_curve.png", dpi=150)
@@ -355,7 +372,7 @@ def _plot_max_candidates(plt, df, picked, sizes):
             s["x"] = s["max_candidates"].where(s["max_candidates"] > 0, no_cap_x)
             s = s.sort_values("x")
             ax.plot(s["x"], s["recall_mean"], style, marker="o", color=color,
-                    label=f"{size}, p={power:g}")
+                    label=f"{'1M' if size == 'full' else size}, p={power:g}")
     ax.set_xscale("log")
     ax.set_xticks(caps + [no_cap_x], [str(c) for c in caps] + ["no cap"])
     ax.set_xlabel("max_candidates")
@@ -395,26 +412,42 @@ def _plot_jaccard_estimate(plt, n_hashes=128, n_pairs=1000):
 
 
 def _plot_neighbor_recall(plt, sizes):
-    """F5. LSH neighbor recall@N vs N, one line per size (data from M4).
+    """F5. LSH neighbor recall@N vs N, one panel per banding, one line per size.
 
-    Expects results/minhash_neighbor_recall.csv with columns size, n_neighbors,
-    neighbor_recall (M4 should write exactly this).
+    Reads results/minhash_neighbor_recall.csv from `python -m notebooks.minhash_sanity
+    neighbors` (columns size, n_hashes, bands, rows, n_neighbors, neighbor_recall,
+    median_candidates).
     """
     path = RESULTS / "minhash_neighbor_recall.csv"
     if not path.exists():
-        print(f"{path} not found (needs M4): F5 skipped")
+        print(f"{path} not found (run notebooks.minhash_sanity neighbors): F5 skipped")
         return
     df = pd.read_csv(path)
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for size in sizes:
-        d = df[df["size"] == size].sort_values("n_neighbors")
-        if not d.empty:
-            ax.plot(d["n_neighbors"], d["neighbor_recall"], marker="o", label=size)
-    ax.set_xlabel("N (true nearest neighbors asked for)")
-    ax.set_ylabel("LSH neighbor recall@N")
-    ax.set_title("How many of the true top-N Jaccard neighbors LSH finds")
-    ax.legend()
-    ax.grid(alpha=0.3)
+    bandings = sorted({(int(h), int(b), int(r)) for h, b, r in
+                       zip(df["n_hashes"], df["bands"], df["rows"])},
+                      key=lambda x: (x[2], -x[0]), reverse=True)
+    fig, axes = plt.subplots(1, len(bandings), figsize=(3.6 * len(bandings), 3.8),
+                             sharey=True, squeeze=False)
+    colors = {"10k": "#56B4E9", "100k": "#0072B2", "full": "#D55E00"}
+    for ax, (nh, bands, rows) in zip(axes[0], bandings):
+        d = df[(df["n_hashes"] == nh) & (df["bands"] == bands) & (df["rows"] == rows)]
+        for size in sizes:
+            s = d[d["size"] == size].sort_values("n_neighbors")
+            if s.empty:
+                continue
+            label = "1M" if size == "full" else size
+            label += f" (median {s['median_candidates'].iloc[0]:,.0f} cand.)"
+            ax.plot(s["n_neighbors"], s["neighbor_recall"], marker="o", color=colors[size],
+                    label=label)
+        ax.set_xscale("log")
+        ax.set_ylim(0, 1.02)
+        ax.set_title(f"{bands}x{rows} ({nh} hashes)")
+        ax.set_xlabel("N (true nearest neighbors)")
+        ax.grid(alpha=0.3, which="both")
+        ax.legend(fontsize=7, loc="lower left")
+    axes[0][0].set_ylabel("LSH neighbor recall@N")
+    fig.suptitle("Share of the true top-N Jaccard neighbors that LSH puts in the candidate set "
+                 "(validation)")
     fig.tight_layout()
     fig.savefig(FIGURES / "minhash_neighbor_recall.png", dpi=150)
     plt.close(fig)

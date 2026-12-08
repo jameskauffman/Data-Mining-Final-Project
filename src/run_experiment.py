@@ -26,6 +26,7 @@ import psutil
 import scipy.sparse as sp
 
 from .baselines import make_recommender
+from .exact_knn import ExactJaccardKNNRecommender
 from .frequent_itemsets import FrequentItemsetsRecommender
 from .metrics import assert_valid_recommendations, summarize
 from .minhash_lsh import MinHashLSHFastRecommender
@@ -35,7 +36,7 @@ from .split import (
 )
 from .svd_rec import TruncatedSVDRecommender
 
-METHODS = ("popularity", "random", "minhash_lsh", "frequent_itemsets", "svd")
+METHODS = ("popularity", "random", "minhash_lsh", "exact_knn", "frequent_itemsets", "svd")
 
 
 @dataclass
@@ -108,6 +109,8 @@ def build_method(method: str, params: dict, seed=SEED):
         return make_recommender(method, seed=seed)
     if method == "minhash_lsh":
         return MinHashLSHFastRecommender(seed=seed, **params)
+    if method == "exact_knn":
+        return ExactJaccardKNNRecommender(**params)
     if method == "frequent_itemsets":
         return FrequentItemsetsRecommender(**params)
     if method == "svd":
@@ -293,7 +296,11 @@ def main(argv=None):
     lsh.add_argument("--max-candidates", type=int, default=1000,
                      help="cap candidates per query; 0 means no cap")
     lsh.add_argument("--weight-power", type=float, default=1.0,
-                     help="sharpen neighbor votes: vote = jaccard ** weight_power")
+                     help="sharpen neighbor votes: vote = jaccard ** weight_power "
+                          "(minhash_lsh and exact_knn)")
+    knn = parser.add_argument_group("exact_knn options")
+    knn.add_argument("--n-neighbors", type=int, default=50,
+                     help="how many exact-Jaccard neighbors vote")
     svd = parser.add_argument_group("svd options")
     svd.add_argument("--rank", type=int, default=64)
     svd.add_argument("--svd-method", choices=["power", "scipy"], default="power")
@@ -313,6 +320,10 @@ def main(argv=None):
     if args.method == "minhash_lsh":
         params = {"n_hashes": args.n_hashes, "bands": args.bands, "rows": args.rows,
                   "max_candidates": args.max_candidates}
+        if args.weight_power != 1.0:
+            params["weight_power"] = args.weight_power
+    elif args.method == "exact_knn":
+        params = {"n_neighbors": args.n_neighbors}
         if args.weight_power != 1.0:
             params["weight_power"] = args.weight_power
     elif args.method == "svd":

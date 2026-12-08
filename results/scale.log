@@ -1,0 +1,24 @@
+-m src.run_experiment --method minhash_lsh --size 10k --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --save-recs results/recs/minhash_10k.npy --measure-memory
+wrote result for method=minhash_lsh size=10k recall=0.4394 ndcg=0.2296
+-m src.run_experiment --method minhash_lsh --size 10k --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --measure-memory
+wrote result for method=minhash_lsh size=10k recall=0.4394 ndcg=0.2296
+-m src.run_experiment --method minhash_lsh --size 10k --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --measure-memory
+wrote result for method=minhash_lsh size=10k recall=0.4394 ndcg=0.2296
+-m src.run_experiment --method minhash_lsh --size 100k --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --save-recs results/recs/minhash_100k.npy --measure-memory
+wrote result for method=minhash_lsh size=100k recall=0.5188 ndcg=0.2790
+-m src.run_experiment --method minhash_lsh --size 100k --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --measure-memory
+wrote result for method=minhash_lsh size=100k recall=0.5188 ndcg=0.2790
+-m src.run_experiment --method minhash_lsh --size 100k --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --measure-memory
+wrote result for method=minhash_lsh size=100k recall=0.5188 ndcg=0.2790
+-m src.run_experiment --method minhash_lsh --size full --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --save-recs results/recs/minhash_full.npy --measure-memory
+wrote result for method=minhash_lsh size=full recall=0.5561 ndcg=0.3124
+-m src.run_experiment --method minhash_lsh --size full --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --measure-memory
+wrote result for method=minhash_lsh size=full recall=0.5561 ndcg=0.3124
+-m src.run_experiment --method minhash_lsh --size full --split-path data/processed/split.npz --results-csv results\minhash_scale.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --measure-memory
+wrote result for method=minhash_lsh size=full recall=0.5561 ndcg=0.3124
+-m src.run_experiment --method minhash_lsh --size 10k --split-path data/processed/split.npz --results-csv results\minhash_tracemalloc.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --trace-malloc
+wrote result for method=minhash_lsh size=10k recall=0.4394 ndcg=0.2296
+-m src.run_experiment --method minhash_lsh --size 100k --split-path data/processed/split.npz --results-csv results\minhash_tracemalloc.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --trace-malloc
+wrote result for method=minhash_lsh size=100k recall=0.5188 ndcg=0.2790
+-m src.run_experiment --method minhash_lsh --size full --split-path data/processed/split.npz --results-csv results\minhash_tracemalloc.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --trace-malloc
+wrote result for method=minhash_lsh size=full recall=0.5561 ndcg=0.3124

@@ -1,0 +1,4 @@
+-m src.run_experiment --method minhash_lsh --size 100k --split-path data/processed/split.npz --results-csv results\minhash_ablation.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --min-track-count 0
+wrote result for method=minhash_lsh size=100k recall=0.5206 ndcg=0.2785
+-m src.run_experiment --method minhash_lsh --size full --split-path data/processed/split.npz --results-csv results\minhash_ablation.csv --n-hashes 256 --bands 256 --rows 1 --max-candidates 250 --weight-power 2.0 --min-track-count 0
+wrote result for method=minhash_lsh size=full recall=0.5554 ndcg=0.3118

@@ -1,0 +1,6 @@
+{
+  "n_neighbors": 500,
+  "weight_power": 1.0,
+  "validation_recall": 0.5759123308713999,
+  "size_picked_on": "full"
+}

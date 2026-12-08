@@ -28,6 +28,7 @@ BENCH_CSV = RESULTS / "final_benchmark.csv"
 TABLE_CSV = RESULTS / "final_table.csv"
 TABLE_MD = RESULTS / "final_table.md"
 BEST_JSON = RESULTS / "minhash_best.json"
+KNN_BEST_JSON = RESULTS / "exact_knn_best.json"
 
 SIZES = ["10k", "100k", "full"]
 REPEATS = 3
@@ -47,15 +48,30 @@ def minhash_flags(path=BEST_JSON):
             "--weight-power", str(c["weight_power"])]
 
 
-def final_configs():
-    """Extra runner flags for each method's final config. Edit the TODOs with the owners."""
-    return {
+def knn_flags(path=KNN_BEST_JSON):
+    """Flags for the exact kNN config picked on validation (minhash_sanity knn-best)."""
+    path = Path(path)
+    if not path.exists():
+        raise SystemExit(f"{path} not found. Run `python -m notebooks.minhash_sanity knn-best` "
+                         "first, or skip exact_knn with --methods.")
+    c = json.loads(path.read_text())
+    return ["--n-neighbors", str(c["n_neighbors"]), "--weight-power", str(c["weight_power"])]
+
+
+def final_configs(methods=None):
+    """Extra runner flags for each method's final config. Edit the TODOs with the owners.
+
+    methods: only build these (so a missing minhash_best.json does not block, say, an
+    SVD-only run).
+    """
+    configs = {
         "random": [],
         "popularity": [],
         # Picked on the 1M validation split by the rule in docs/minhash_plan.md section 3.
-        "minhash_lsh": minhash_flags(),
-        # TODO(M4): enable once src/exact_knn.py is registered in src/run_experiment.py.
-        # "exact_knn": ["--n-neighbors", "50", "--weight-power", "1"],
+        # Filled in below only if MinHash is wanted, since it reads results/minhash_best.json.
+        "minhash_lsh": None,
+        # Exact Jaccard kNN (M4), picked on validation by the same rule; read below.
+        "exact_knn": None,
         # TODO(Mueez): confirm the final settings. The runner has no flags for min_support,
         # min_confidence or max_tracks yet, so this runs the class defaults (20, 0.05, 2000).
         "frequent_itemsets": [],
@@ -65,6 +81,13 @@ def final_configs():
         "svd": ["--rank", "256", "--svd-method", "scipy", "--svd-weighting", "idf",
                 "--svd-ncv", "320"],
     }
+    if methods is not None:
+        configs = {m: f for m, f in configs.items() if m in methods}
+    if "minhash_lsh" in configs:
+        configs["minhash_lsh"] = minhash_flags()
+    if "exact_knn" in configs:
+        configs["exact_knn"] = knn_flags()
+    return configs
 
 
 def run_command(method, size, flags, out_csv=BENCH_CSV, save_recs=None):
@@ -97,9 +120,7 @@ def plan_runs(configs, sizes, repeats, done_fn):
 
 
 def run(args):
-    configs = final_configs()
-    if args.methods:
-        configs = {m: f for m, f in configs.items() if m in args.methods}
+    configs = final_configs(args.methods)
     todo = plan_runs(configs, args.sizes, args.repeats,
                      lambda m, s: runs_done(BENCH_CSV, m, s))
     print(f"{len(todo)} runs to do", flush=True)

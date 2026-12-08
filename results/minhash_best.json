@@ -1,0 +1,9 @@
+{
+  "n_hashes": 256,
+  "bands": 256,
+  "rows": 1,
+  "max_candidates": 250,
+  "weight_power": 2.0,
+  "validation_recall": 0.5592674680235051,
+  "size_picked_on": "full"
+}
