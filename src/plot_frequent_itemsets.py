@@ -98,31 +98,53 @@ def track_limit_comparison(rows):
 
 
 def accuracy_vs_memory(rows):
-    tune = [r for r in rows if r["stage"] == "tune" and r["size"] == "100k"]
+    tune = [
+        r for r in rows
+        if r["stage"] == "tune"
+        and r["size"] == "100k"
+        and r["peak_rss_mb"].strip()
+    ]
+
     if not tune:
-        print("Skipping accuracy vs memory: no tuning results.")
+        print("Skipping accuracy vs memory: no memory measurements.")
         return
+
     fig, ax = plt.subplots(figsize=(8, 5))
+
     for limit in sorted({int(r["max_tracks"]) for r in tune}):
         subset = [r for r in tune if int(r["max_tracks"]) == limit]
-        ax.scatter([value(r, "peak_rss_mb") for r in subset],
-                   [value(r, "recall_mean") for r in subset],
-                   s=65, alpha=0.8, label=f"{limit:,} tracks")
-    best = max(tune, key=lambda r: (value(r, "recall_mean"), value(r, "ndcg_mean")))
-    x, y = value(best, "peak_rss_mb"), value(best, "recall_mean")
-    ax.annotate(f"Best recall: {y:.4f}\n"
-                f"support={best['min_support']}, confidence={best['min_confidence']}",
-                xy=(x, y), xytext=(-175, -48), textcoords="offset points",
-                arrowprops={"arrowstyle": "->"}, fontsize=9,
-                bbox={"boxstyle": "round,pad=0.3", "fc": "white", "alpha": 0.9})
-    ax.set_ylim(0, max(value(r, "recall_mean") for r in tune) * 1.14)
-    ax.set_xlabel("Peak total-process resident memory (MB)")
+
+        ax.scatter(
+            [value(r, "peak_rss_mb") for r in subset],
+            [value(r, "recall_mean") for r in subset],
+            s=65,
+            alpha=0.8,
+            label=f"{limit:,} tracks",
+        )
+
+    best = max(tune, key=lambda r: value(r, "recall_mean"))
+
+    x = value(best, "peak_rss_mb")
+    y = value(best, "recall_mean")
+
+    ax.annotate(
+        f"Best measured: {y:.4f}\n"
+        f"{best['max_tracks']} tracks",
+        xy=(x, y),
+        xytext=(-150, -45),
+        textcoords="offset points",
+        arrowprops={"arrowstyle": "->"},
+        fontsize=9,
+    )
+
+    ax.set_ylim(0, max(value(r, "recall_mean") for r in tune) * 1.2)
+    ax.set_xlabel("Peak total-process memory (MB)")
     ax.set_ylabel("Recall@500")
     ax.set_title("Accuracy vs memory across tuning configurations (100k)")
     ax.legend(title="Track limit")
     ax.grid(alpha=0.2)
-    save(fig, "itemsets_tuning_tradeoff_clean.png")
 
+    save(fig, "itemsets_tuning_tradeoff_clean.png")
 
 def scaling_plots(rows):
     lookup = scaling_lookup(rows)
@@ -152,14 +174,52 @@ def scaling_plots(rows):
         save(fig, filename)
 
 
+def improved_model_scaling(rows):
+    selected = [
+        r for r in rows
+        if r["size"] in ("100k", "full")
+        and int(r["min_support"]) == 10
+        and abs(value(r, "min_confidence") - 0.02) < 1e-9
+        and int(r["max_tracks"]) == 5000
+    ]
+
+    lookup = {r["size"]: r for r in selected}
+
+    if not all(s in lookup for s in ("100k", "full")):
+        print("Skipping improved scaling: missing 5,000-track results.")
+        return
+
+    sizes = ["100k", "full"]
+    recalls = [value(lookup[s], "recall_mean") for s in sizes]
+
+    fig, ax = plt.subplots(figsize=(7, 4.8))
+
+    bars = ax.bar(["100k", "1M"], recalls)
+
+    ax.bar_label(
+        bars,
+        labels=[f"{r:.4f}" for r in recalls],
+        padding=4
+    )
+
+    ax.set_ylim(0, max(recalls) * 1.2)
+    ax.set_ylabel("Recall@500")
+    ax.set_xlabel("Training dataset size")
+    ax.set_title("Improved Frequent Itemsets: 5,000-track configuration")
+    ax.grid(axis="y", alpha=0.2)
+
+    save(fig, "itemsets_improved_scaling.png")
+
 def main():
     rows = read_rows()
+
     original_vs_tuned(rows)
     track_limit_comparison(rows)
     accuracy_vs_memory(rows)
     scaling_plots(rows)
-    print("Done. Review PNG files in figures/ before committing.")
+    improved_model_scaling(rows)
 
+    print("Done. Review PNG files in figures/ before committing.")
 
 if __name__ == "__main__":
     main()
