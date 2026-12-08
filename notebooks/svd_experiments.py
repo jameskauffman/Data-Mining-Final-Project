@@ -45,6 +45,7 @@ import scipy.sparse as sp
 
 from src.metrics import assert_valid_recommendations, bootstrap_ci, per_playlist_metrics, summarize
 from src.run_experiment import append_result_row, frac_short_lists, prepare_run
+from src.split import SEED
 from src.svd_rec import TruncatedSVDRecommender, power_method_svd
 
 VAL = "data/processed/split_val.npz"
@@ -410,33 +411,67 @@ def elbow_curve(A, max_k):
     return np.cumsum(s ** 2) / A.nnz
 
 
-def plot_synthetic_elbow(path, max_k=30):
-    """Elbow plot on the test suite's theme_playlists(): 600 playlists, each taking 15 songs
-    from one of 6 themes of 40 songs. With 6 clean themes the elbow should sit at k = 6."""
-    from tests.test_svd_rec import theme_playlists  # same generator the unit tests use
-    X, _, _ = theme_playlists()
-    captured = elbow_curve(X, max_k)
-    fig, ax = plt.subplots(figsize=(9, 6))
-    ax.plot(np.arange(1, max_k + 1), captured, color="#D55E00", marker="o", markersize=5)
-    ax.axvline(6, color="black", linestyle="--", linewidth=1.5, label="6 themes")
-    ax.set_xlabel("number of SVD dimensions k")
-    ax.set_ylabel(r"fraction of $\|A\|_F^2$ kept by the top k")
-    ax.set_title("Elbow plot: synthetic playlists (6 clean themes)")
+def mixed_theme_playlists(pop_frac, n=6000, n_themes=6, per_theme=400, n_extra=3000,
+                          length=30, seed=SEED):
+    """Synthetic 0/1 playlists: 6 themes of 400 songs each plus 3000 songs in no theme.
+
+    Each playlist picks one theme. round(pop_frac * length) of its songs are drawn from all
+    songs by Zipf popularity (p ~ 1 / rank, ranks shuffled once), the rest from its theme.
+    A song drawn twice counts once (sets), so a few playlists end up slightly shorter.
+    """
+    rng = np.random.default_rng(seed)
+    n_songs = n_themes * per_theme + n_extra
+    rank = rng.permutation(n_songs) + 1  # song j has popularity rank rank[j]
+    p_pop = (1 / rank) / (1 / rank).sum()
+    n_pop = int(round(pop_frac * length))
+    rows, cols = [], []
+    for i in range(n):
+        theme = rng.integers(n_themes)
+        songs = theme * per_theme + rng.choice(per_theme, length - n_pop, replace=False)
+        if n_pop:
+            songs = np.concatenate([songs, rng.choice(n_songs, n_pop, replace=False, p=p_pop)])
+        songs = np.unique(songs)
+        rows += [i] * len(songs)
+        cols += songs.tolist()
+    return sp.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n_songs))
+
+
+def dimension_gains(A, max_k):
+    """Share of ||A||_F^2 each extra dimension adds: sigma_k^2 / ||A||_F^2, k = 1 .. max_k."""
+    return np.diff(elbow_curve(A, max_k), prepend=0)
+
+
+SYNTH_LINES = {0.0: dict(color="#0072B2", marker="o", label="clean themes (0% popular songs)"),
+               0.3: dict(color="#D55E00", marker="s", label="30% popular songs mixed in")}
+
+
+def plot_synthetic_elbow(path, max_k=15, pop_fracs=(0.0, 0.3)):
+    """Two elbow lines on one figure: the same 6 themes with and without popular songs."""
+    gains = {f: dimension_gains(mixed_theme_playlists(f), max_k) for f in pop_fracs}
+    fig, ax = plt.subplots(figsize=(10, 6))
+    for f, g in gains.items():
+        ax.plot(np.arange(1, max_k + 1), g, **SYNTH_LINES[f])
+    ax.axvline(6, color="black", linestyle="--", linewidth=1.5, label="6 themes (truth)")
+    ax.set_xticks(range(1, max_k + 1))
+    ax.set_xlabel("SVD dimension k")
+    ax.set_ylabel(r"share of $\|A\|_F^2$ added by dimension k")
+    ax.set_title("Synthetic playlists with 6 themes: the elbow appears and disappears")
     ax.set_ylim(bottom=0)
     ax.grid(alpha=0.3)
-    ax.legend(loc="lower right")
+    ax.legend(loc="upper right")
     fig.tight_layout()
     fig.savefig(path, dpi=200)
     plt.close(fig)
-    return path, captured
+    return path, gains
 
 
 def synthetic_elbow(args):
     FIGURES.mkdir(exist_ok=True)
     poster_style()
-    path, captured = plot_synthetic_elbow(FIGURES / "svd_elbow_synthetic.png")
-    for k in (5, 6, 7, 12):
-        print(f"top {k} keep {captured[k - 1]:.3f}")
+    path, gains = plot_synthetic_elbow(FIGURES / "svd_elbow_synthetic.png")
+    for f, g in gains.items():
+        print(f"pop_frac={f}: gains k=1..8 " + " ".join(f"{x:.4f}" for x in g[:8])
+              + f"  gain(6)/gain(7) = {g[5] / g[6]:.2f}")
     print(path)
 
 

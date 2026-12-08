@@ -7,7 +7,8 @@ from notebooks.svd_experiments import (FINAL, POP_LABELS, final_command, frac_lo
                                        knn_rows, length_bins, paired_recall_diff,
                                        plot_knn_gain, plot_popularity, plot_recall_by_length,
                                        plot_recall_vs_k, popularity_shares, recall_by_group,
-                                       recs_path, elbow_curve, plot_synthetic_elbow)
+                                       recs_path, elbow_curve, plot_synthetic_elbow,
+                                       mixed_theme_playlists, dimension_gains)
 from src.run_experiment import prepare_run
 from src.split import make_split, save_split
 
@@ -175,10 +176,24 @@ def test_elbow_curve_matches_the_full_svd():
     assert np.allclose(elbow_curve(A, 10), np.cumsum(s[:10] ** 2) / A.nnz, rtol=1e-3)
 
 
-def test_synthetic_elbow_bends_at_six_themes(tmp_path):
+def test_mixed_theme_playlists_shape_and_mix():
+    clean = mixed_theme_playlists(0.0, n=300)
+    assert clean.shape == (300, 6 * 400 + 3000)
+    assert (np.diff(clean.indptr) == 30).all()
+    assert clean.indices.max() < 6 * 400  # clean playlists never use the extra songs
+    mixed = mixed_theme_playlists(0.3, n=300)
+    assert (np.diff(mixed.indptr) <= 30).all() and mixed.indices.max() >= 6 * 400
+
+
+def test_dimension_gains_add_up_to_the_elbow_curve():
+    A = make_playlists(n_rows=80, n_tracks=50, max_len=30)
+    assert np.allclose(np.cumsum(dimension_gains(A, 8)), elbow_curve(A, 8))
+
+
+def test_synthetic_elbow_appears_only_with_clean_themes(tmp_path):
     import matplotlib
     matplotlib.use("Agg")
-    path, captured = plot_synthetic_elbow(tmp_path / "elbow.png", max_k=12)
+    path, gains = plot_synthetic_elbow(tmp_path / "elbow.png", max_k=8)
     assert path.exists()
-    gains = np.diff(captured)  # what each extra direction adds
-    assert gains[:5].min() > 5 * gains[5:].max()  # big steps up to k = 6, small after
+    assert gains[0.0][5] / gains[0.0][6] > 5  # clean: sharp drop after k = 6
+    assert gains[0.3][5] / gains[0.3][6] < 1.5  # 30% popular: no drop at k = 6

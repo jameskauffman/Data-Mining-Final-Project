@@ -98,12 +98,16 @@ the real 10k 0/1 training matrix (M4D 7.2, L11 elbow method). There is no clear 
 
 ![Elbow plot, real data](../figures/svd_elbow.png)
 
-**Figure 7.** The same elbow plot on synthetic playlists with 6 clean themes (the
-`theme_playlists()` generator from `tests/test_svd_rec.py`: 600 playlists, each taking 15 of
-the 40 songs of one theme). The curve bends sharply at k = 6: the top 6 directions keep 0.381 of
-||A||_F^2, and each later direction adds less than 0.01. So the elbow method works when the data
-really has a few clean themes. Real playlists (figure 6) have no such bend, which is why k was
-picked by validation recall instead.
+**Figure 7.** When does an elbow show up? Synthetic playlists with 6 themes (6,000 playlists,
+6 themes of 400 songs plus 3,000 songs in no theme, 30 songs per playlist, each playlist from
+one theme). Each line is the share of ||A||_F^2 that dimension k adds (power method). With
+perfectly clean themes (blue), dimensions 1 to 6 each add about 0.0125 and dimension 7 adds
+about 12 times less: a clear elbow at k = 6. With 30% of each playlist's songs drawn from all
+songs by Zipf popularity (orange), dimension 1 is the popularity direction, and after that the
+gains shrink smoothly with no drop at k = 6, even though the same 6 themes are still in the data.
+Our real-data plot (figure 6) looks like the second case. So no elbow does not mean playlists
+have no themes. It means the elbow method can't pick k for this kind of data, which is why k
+was picked on validation recall.
 
 ![Elbow plot, synthetic data](../figures/svd_elbow_synthetic.png)
 
@@ -205,7 +209,7 @@ python -m notebooks.svd_experiments extra-plots
 # Figure 6, elbow plot (also checks the power method against scipy at 10k)
 python -m notebooks.svd_rank_check
 
-# Figure 7, elbow plot on 6 clean synthetic themes
+# Figure 7, elbow with clean themes vs 30% popular songs (synthetic, seed 2026)
 python -m notebooks.svd_experiments synthetic-elbow
 
 # One single run, e.g. the kNN config on the 100k validation split
