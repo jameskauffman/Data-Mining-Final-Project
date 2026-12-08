@@ -99,3 +99,17 @@ def test_idf_never_recommends_a_song_in_every_playlist():
         for i in range(50):
             row = recs[i][recs[i] != PAD]
             assert not np.isin(row, X[i].indices).any()
+
+
+def test_float32_gives_the_same_recommendations():
+    X, _, per = theme_playlists()
+    recs = {}
+    for dtype in ("float64", "float32"):
+        for method in ("power", "scipy"):
+            model = TruncatedSVDRecommender(rank=6, method=method, weighting="idf", dtype=dtype)
+            model.fit(X)
+            assert model.V.dtype == dtype
+            recs[dtype, method] = model.recommend(X[:50], k=per - 15)
+    same = np.mean([len(set(recs["float64", "scipy"][i]) & set(recs["float32", m][i])) / (per - 15)
+                    for i in range(50) for m in ("power", "scipy")])
+    assert same > 0.95

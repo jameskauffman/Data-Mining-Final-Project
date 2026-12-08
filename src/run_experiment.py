@@ -201,6 +201,8 @@ def main(argv=None):
     svd.add_argument("--svd-weighting", choices=["none", "idf"], default="none")
     svd.add_argument("--svd-rescale", action="store_true",
                      help="divide idf-weighted scores back by the weights before ranking")
+    svd.add_argument("--svd-dtype", choices=["float64", "float32"], default="float64",
+                     help="float32 halves SVD memory (use it for 1M on an 8 GB laptop)")
     svd.add_argument("--svd-ncv", type=int, default=None,
                      help="ARPACK working vectors for --svd-method scipy (default 2k+1); "
                           "lower saves memory at 1M")
@@ -218,6 +220,8 @@ def main(argv=None):
             params.update(weighting=args.svd_weighting, rescale=args.svd_rescale)
         if args.svd_ncv is not None:
             params["ncv"] = args.svd_ncv
+        if args.svd_dtype != "float64":
+            params["dtype"] = args.svd_dtype
 
     row = run_once(
         method=args.method,

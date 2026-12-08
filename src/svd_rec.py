@@ -35,10 +35,10 @@ def power_method_svd(A, k, q=100, seed=SEED):
     """
     rng = np.random.default_rng(seed)
     d = A.shape[1]
-    V = np.zeros((k, d))
+    V = np.zeros((k, d), dtype=A.dtype)  # float32 A gives float32 vectors, half the memory
     s = np.zeros(k)
     for j in range(k):
-        u = rng.standard_normal(d)
+        u = rng.standard_normal(d).astype(A.dtype)
         for _ in range(q):
             u = A.T @ (A @ u)
             u -= V[:j].T @ (V[:j] @ u)  # deflation: take out v_1 ... v_(j-1)
@@ -60,8 +60,8 @@ def scipy_svd(A, k, seed=SEED, ncv=None):
     Returns s (k,) and V (k, d), largest first, like power_method_svd.
     """
     d = A.shape[1]
-    AtA = LinearOperator((d, d), matvec=lambda u: A.T @ (A @ u), dtype=np.float64)
-    v0 = np.random.default_rng(seed).standard_normal(d)
+    AtA = LinearOperator((d, d), matvec=lambda u: A.T @ (A @ u), dtype=A.dtype)
+    v0 = np.random.default_rng(seed).standard_normal(d).astype(A.dtype)
     eigvals, eigvecs = eigsh(AtA, k=k, v0=v0, ncv=ncv)
     # eigsh returns them smallest first. Flipping is a view, not a copy (1.2 GB at k=256, 1M).
     if np.all(np.diff(eigvals) >= 0):
@@ -102,7 +102,7 @@ class TruncatedSVDRecommender:
     name = "svd"
 
     def __init__(self, rank=64, method="power", n_iter=100, weighting="none",
-                 rescale=False, ncv=None, seed=SEED):
+                 rescale=False, ncv=None, dtype="float64", seed=SEED):
         if method not in ("power", "scipy"):
             raise ValueError(f"method must be 'power' or 'scipy', got {method}")
         if weighting not in ("none", "idf"):
@@ -113,6 +113,9 @@ class TruncatedSVDRecommender:
         self.weighting = weighting
         self.rescale = rescale
         self.ncv = ncv
+        if dtype not in ("float32", "float64"):
+            raise ValueError(f"dtype must be 'float32' or 'float64', got {dtype}")
+        self.dtype = dtype
         self.seed = seed
 
     def fit(self, X_train):
@@ -120,12 +123,12 @@ class TruncatedSVDRecommender:
         # can never get a score, so only keep the columns that are actually used.
         counts = np.bincount(X_train.indices, minlength=X_train.shape[1])
         self.cols = np.flatnonzero(counts)
-        # Renumber the kept columns 0, 1, 2, ... while making the float64 copy. Same matrix
-        # as X_train[:, self.cols].astype(np.float64), but one copy instead of two, which
-        # is what lets the 1M run fit in memory.
+        # Renumber the kept columns 0, 1, 2, ... while making the copy we factor. Same matrix
+        # as X_train[:, self.cols].astype(dtype), but one copy instead of two, which is what
+        # lets the 1M run fit in memory. float32 halves it again (for an 8 GB laptop).
         new_col = np.full(X_train.shape[1], -1, dtype=np.int32)
         new_col[self.cols] = np.arange(len(self.cols), dtype=np.int32)
-        A = sp.csr_matrix((X_train.data.astype(np.float64), new_col[X_train.indices],
+        A = sp.csr_matrix((X_train.data.astype(self.dtype), new_col[X_train.indices],
                            X_train.indptr.copy()), shape=(X_train.shape[0], len(self.cols)))
 
         # Same weights go on the queries in recommend, so both live in the same space.
